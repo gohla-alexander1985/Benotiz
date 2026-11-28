@@ -190,6 +190,30 @@ class TextAnalysisEngine {
     return formattedLines.join('\n');
   }
 
+  /// Extracts the most prominent keywords (Schlagwörter) from text
+  List<String> extractKeywords(String rawText, {int maxCount = 8}) {
+    final text = rawText.trim();
+    if (text.isEmpty) return [];
+
+    final words = text
+        .split(RegExp(r'\s+'))
+        .map((w) => w.replaceAll(RegExp(r'[^\wöäüßÖÄÜ]'), ''))
+        .where((w) => w.isNotEmpty)
+        .toList();
+
+    final wordFreq = <String, int>{};
+    for (final w in words) {
+      final lower = w.toLowerCase();
+      if (lower.length > 3 && !_germanStopWords.contains(lower) && !RegExp(r'^\d+$').hasMatch(lower)) {
+        final capitalized = w.length > 1 ? '${w[0].toUpperCase()}${w.substring(1)}' : w;
+        wordFreq[capitalized] = (wordFreq[capitalized] ?? 0) + 1;
+      }
+    }
+
+    final sorted = wordFreq.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+    return sorted.take(maxCount).map((e) => e.key).toList();
+  }
+
   int min(int a, int b) => a < b ? a : b;
   int max(int a, int b) => a > b ? a : b;
 }

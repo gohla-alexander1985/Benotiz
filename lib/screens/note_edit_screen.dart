@@ -17,13 +17,21 @@ import '../widgets/draggable_tool_dock.dart';
 import '../widgets/math_ai_dialog.dart';
 import '../widgets/share_dialog.dart';
 import '../widgets/stylus_canvas_screen.dart';
+import '../widgets/search_highlight_controller.dart';
 import '../widgets/template_picker_dialog.dart';
+import '../services/text_analysis_engine.dart';
 
 class NoteEditScreen extends StatefulWidget {
   final Note? note;
   final bool autoFocusKeyboard;
+  final String? initialSearchQuery;
 
-  const NoteEditScreen({super.key, this.note, this.autoFocusKeyboard = false});
+  const NoteEditScreen({
+    super.key,
+    this.note,
+    this.autoFocusKeyboard = false,
+    this.initialSearchQuery,
+  });
 
   @override
   State<NoteEditScreen> createState() => _NoteEditScreenState();
@@ -31,7 +39,7 @@ class NoteEditScreen extends StatefulWidget {
 
 class _NoteEditScreenState extends State<NoteEditScreen> {
   late TextEditingController _titleController;
-  late TextEditingController _contentController;
+  late SearchHighlightController _contentController;
   final FocusNode _titleFocusNode = FocusNode();
   final FocusNode _contentFocusNode = FocusNode();
   late Note _currentNote;
@@ -80,8 +88,19 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
     }
 
     _titleController = TextEditingController(text: _currentNote.title);
-    _contentController = TextEditingController(text: _currentNote.content);
+    _contentController = SearchHighlightController(text: _currentNote.content);
     _keyboardEnabled = widget.autoFocusKeyboard;
+
+    if (widget.initialSearchQuery != null && widget.initialSearchQuery!.isNotEmpty) {
+      _isSearching = true;
+      _searchQuery = widget.initialSearchQuery!;
+      _searchController.text = widget.initialSearchQuery!;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _contentController.setSearchQuery(_searchQuery);
+        }
+      });
+    }
 
     _titleController.addListener(_markChanged);
     _contentController.addListener(_markChanged);
@@ -231,16 +250,23 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
   }
 
   void _openAudioRecorder() {
+    final startText = _contentController.text.trim();
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => AudioRecorderSheet(
-        onTranscriptionComplete: (transcript) {
+        onLiveTranscription: (liveText) {
           setState(() {
-            final existing = _contentController.text.trim();
             _contentController.text =
-                existing.isNotEmpty ? '$existing\n\n$transcript' : transcript;
+                startText.isNotEmpty ? '$startText\n\n$liveText' : liveText;
+            _hasChanges = true;
+          });
+        },
+        onTranscriptionComplete: (finalOutput) {
+          setState(() {
+            _contentController.text =
+                startText.isNotEmpty ? '$startText\n\n$finalOutput' : finalOutput;
             _hasChanges = true;
           });
         },
@@ -663,6 +689,7 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
   Widget build(BuildContext context) {
     final isReadOnly = _currentNote.permission == 'read_only' && _currentNote.isShared;
     final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
 
     final dateFormat = DateFormat('dd. MMMM yyyy, HH:mm', 'de_DE');
     String dateStr;
@@ -699,11 +726,27 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
               ? TextField(
                   controller: _searchController,
                   autofocus: true,
-                  decoration: const InputDecoration(
-                    hintText: 'In dieser Notiz suchen...',
+                  decoration: InputDecoration(
+                    hintText: 'Schlagwort in dieser Notiz suchen...',
                     border: InputBorder.none,
+                    prefixIcon: const Icon(Icons.search_rounded, size: 20),
+                    suffixIcon: _searchQuery.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear, size: 18),
+                            onPressed: () {
+                              _searchController.clear();
+                              _contentController.clearSearch();
+                              setState(() => _searchQuery = '');
+                            },
+                          )
+                        : null,
                   ),
-                  onChanged: (val) => setState(() => _searchQuery = val),
+                  onChanged: (val) {
+                    setState(() {
+                      _searchQuery = val;
+                      _contentController.setSearchQuery(val);
+                    });
+                  },
                 )
               : Row(
                   children: [
@@ -751,13 +794,14 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
             // Search in note toggle
             IconButton(
               icon: Icon(_isSearching ? Icons.close_rounded : Icons.search_rounded),
-              tooltip: _isSearching ? 'Suche schließen' : 'In Notiz suchen',
+              tooltip: _isSearching ? 'Suche schließen' : 'Schlagwort in Notiz suchen',
               onPressed: () {
                 setState(() {
                   _isSearching = !_isSearching;
                   if (!_isSearching) {
                     _searchQuery = '';
                     _searchController.clear();
+                    _contentController.clearSearch();
                   }
                 });
               },
@@ -875,23 +919,155 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
             children: [
               Column(
                 children: [
-                  // In-note search indicator banner
-                  if (_isSearching && _searchQuery.isNotEmpty)
-                    Container(
-                      color: const Color(0xFFD0E4FF),
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.search, size: 16, color: Color(0xFF1565C0)),
-                          const SizedBox(width: 8),
-                          Text(
-                            'Suche nach "$_searchQuery" (${RegExp(RegExp.escape(_searchQuery), caseSensitive: false).allMatches(_contentController.text).length} Treffer)',
-                            style: const TextStyle(
-                                fontSize: 12, color: Color(0xFF1565C0), fontWeight: FontWeight.bold),
+                  // In-note search indicator banner & Schlagwörter
+                  if (_isSearching)
+                    AnimatedBuilder(
+                      animation: _contentController,
+                      builder: (ctx, _) {
+                        final keywords = TextAnalysisEngine.instance.extractKeywords(
+                          '${_titleController.text}\n${_contentController.text}',
+                          maxCount: 7,
+                        );
+                        final allChips = <String>{
+                          ..._currentNote.tags,
+                          ...keywords,
+                        }.toList();
+
+                        return Container(
+                          decoration: BoxDecoration(
+                            color: isDark ? const Color(0xFF142442) : const Color(0xFFE3F2FD),
+                            border: Border(
+                              bottom: BorderSide(
+                                color: isDark ? const Color(0xFF1D3557) : const Color(0xFFBBDEFB),
+                                width: 1.5,
+                              ),
+                            ),
                           ),
-                        ],
-                      ),
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(
+                                    Icons.search_rounded,
+                                    size: 18,
+                                    color: isDark ? const Color(0xFF90CAF9) : const Color(0xFF1565C0),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      _searchQuery.isNotEmpty
+                                          ? (_contentController.matchCount > 0
+                                              ? '${_contentController.currentMatchIndex + 1} von ${_contentController.matchCount} Treffern für "$_searchQuery"'
+                                              : 'Keine Treffer für "$_searchQuery"')
+                                          : 'Schlagwörter suchen oder unten antippen:',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: isDark ? const Color(0xFF90CAF9) : const Color(0xFF1565C0),
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ),
+                                  if (_searchQuery.isNotEmpty && _contentController.matchCount > 0) ...[
+                                    IconButton(
+                                      icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 20),
+                                      tooltip: 'Vorheriger Treffer',
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                      onPressed: () => _contentController.previousMatch(),
+                                    ),
+                                    IconButton(
+                                      icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20),
+                                      tooltip: 'Nächster Treffer',
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                      onPressed: () => _contentController.nextMatch(),
+                                    ),
+                                  ],
+                                  IconButton(
+                                    icon: const Icon(Icons.close_rounded, size: 18),
+                                    tooltip: 'Suche schließen',
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                    onPressed: () {
+                                      setState(() {
+                                        _isSearching = false;
+                                        _searchQuery = '';
+                                        _searchController.clear();
+                                        _contentController.clearSearch();
+                                      });
+                                    },
+                                  ),
+                                ],
+                              ),
+                              if (allChips.isNotEmpty) ...[
+                                const SizedBox(height: 6),
+                                SingleChildScrollView(
+                                  scrollDirection: Axis.horizontal,
+                                  child: Row(
+                                    children: [
+                                      Text(
+                                        'Schlagwörter: ',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
+                                          color: isDark ? Colors.grey.shade400 : Colors.grey.shade700,
+                                        ),
+                                      ),
+                                      ...allChips.map((kw) {
+                                        final isSelected =
+                                            _searchQuery.toLowerCase() == kw.toLowerCase();
+                                        return Padding(
+                                          padding: const EdgeInsets.only(right: 6.0),
+                                          child: ActionChip(
+                                            avatar: Icon(
+                                              Icons.tag_rounded,
+                                              size: 13,
+                                              color: isSelected
+                                                  ? Colors.white
+                                                  : (isDark ? const Color(0xFF90CAF9) : const Color(0xFF1565C0)),
+                                            ),
+                                            label: Text(kw),
+                                            labelStyle: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                                              color: isSelected
+                                                  ? Colors.white
+                                                  : (isDark ? const Color(0xFF90CAF9) : const Color(0xFF1565C0)),
+                                            ),
+                                            backgroundColor: isSelected
+                                                ? const Color(0xFF1565C0)
+                                                : (isDark ? const Color(0xFF1E3A66) : const Color(0xFFD0E4FF)),
+                                            visualDensity: VisualDensity.compact,
+                                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 0),
+                                            shape: RoundedRectangleBorder(
+                                              borderRadius: BorderRadius.circular(14),
+                                              side: BorderSide(
+                                                color: isSelected
+                                                    ? const Color(0xFF0D47A1)
+                                                    : Colors.transparent,
+                                              ),
+                                            ),
+                                            onPressed: () {
+                                              _searchController.text = kw;
+                                              setState(() {
+                                                _searchQuery = kw;
+                                                _contentController.setSearchQuery(kw);
+                                              });
+                                            },
+                                          ),
+                                        );
+                                      }),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        );
+                      },
                     ),
 
                   // Read-only indicator banner

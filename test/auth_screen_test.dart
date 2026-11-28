@@ -14,11 +14,9 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
 
-    bool authenticated = false;
-
     await tester.pumpWidget(
       MaterialApp(
-        home: AuthScreen(onAuthenticated: () => authenticated = true),
+        home: AuthScreen(onAuthenticated: () {}),
       ),
     );
     await tester.pumpAndSettle();

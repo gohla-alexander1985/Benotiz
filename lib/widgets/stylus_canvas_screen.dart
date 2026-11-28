@@ -9,6 +9,7 @@ import '../models/note.dart';
 import '../screens/note_edit_screen.dart';
 import '../services/ai_service.dart';
 import '../services/storage_service.dart';
+import '../services/text_analysis_engine.dart';
 import 'a4_paper_sheet.dart';
 import 'audio_recorder_sheet.dart';
 import 'checklist_to_tasks_dialog.dart';
@@ -598,7 +599,7 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
     if (mounted) Navigator.pop(context);
   }
 
-  Future<void> _toggleKeyboard() async {
+  Future<void> _toggleKeyboard({String? searchQuery}) async {
     final strokeJson = json.encode(_strokes.map((s) => s.toMap()).toList());
     final base64Image = await _renderCanvasToBase64();
     widget.onSave(strokeJson, base64Image);
@@ -618,7 +619,8 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
           MaterialPageRoute(
             builder: (ctx) => NoteEditScreen(
               note: updatedNote,
-              autoFocusKeyboard: true,
+              autoFocusKeyboard: searchQuery == null,
+              initialSearchQuery: searchQuery,
             ),
           ),
         );
@@ -686,27 +688,32 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => AudioRecorderSheet(
-        onTranscriptionComplete: (transcript) {
-          showDialog(
-            context: context,
-            builder: (c) => AlertDialog(
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-              title: const Row(
-                children: [
-                  Icon(Icons.mic_rounded, color: Color(0xFF1565C0)),
-                  SizedBox(width: 8),
-                  Text('Audio-Transkript'),
-                ],
-              ),
-              content: SelectableText(transcript),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(c),
-                  child: const Text('Schließen'),
+        onTranscriptionComplete: (finalOutput) async {
+          if (widget.note != null) {
+            final existingContent = widget.note!.content;
+            final newContent = existingContent.isNotEmpty
+                ? '$existingContent\n\n$finalOutput'
+                : finalOutput;
+            final updated = widget.note!.copyWith(
+              content: newContent,
+              updatedAt: DateTime.now(),
+            );
+            await StorageService.instance.saveOrUpdateNote(updated);
+          }
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: const Text('🎙️ Sprachaufzeichnung & Zusammenfassung zur Notiz hinzugefügt!'),
+                action: SnackBarAction(
+                  label: 'Im Editor öffnen',
+                  onPressed: () {
+                    _toggleKeyboard();
+                  },
                 ),
-              ],
-            ),
-          );
+                duration: const Duration(seconds: 5),
+              ),
+            );
+          }
         },
       ),
     );
@@ -913,32 +920,146 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
 
   void _searchInNote() {
     final searchCtrl = TextEditingController();
+    final noteContent = widget.note?.content ?? '';
+    final noteTitle = widget.title ?? widget.note?.title ?? '';
+    final fullText = '$noteTitle\n$noteContent';
+    final extractedKeywords = TextAnalysisEngine.instance.extractKeywords(fullText, maxCount: 8);
+    final allKeywords = <String>{
+      ...?widget.note?.tags,
+      ...extractedKeywords,
+    }.toList();
+
     showDialog(
       context: context,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Row(
-          children: [
-            Icon(Icons.search_rounded, color: Color(0xFF1565C0)),
-            SizedBox(width: 8),
-            Text('In Notiz suchen'),
-          ],
-        ),
-        content: TextField(
-          controller: searchCtrl,
-          autofocus: true,
-          decoration: InputDecoration(
-            hintText: 'Suchbegriff eingeben...',
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
-            prefixIcon: const Icon(Icons.search),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Schließen'),
-          ),
-        ],
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final query = searchCtrl.text.trim();
+          final matches = query.isEmpty
+              ? <Match>[]
+              : RegExp(RegExp.escape(query), caseSensitive: false).allMatches(fullText).toList();
+
+          return AlertDialog(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+            title: const Row(
+              children: [
+                Icon(Icons.search_rounded, color: Color(0xFF1565C0)),
+                SizedBox(width: 8),
+                Text('Schlagwörter & Suche'),
+              ],
+            ),
+            content: SizedBox(
+              width: min(480, MediaQuery.of(context).size.width * 0.9),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: searchCtrl,
+                      autofocus: true,
+                      decoration: InputDecoration(
+                        hintText: 'Schlagwort in dieser Notiz suchen...',
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                        prefixIcon: const Icon(Icons.search),
+                        suffixIcon: query.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.clear, size: 18),
+                                onPressed: () {
+                                  searchCtrl.clear();
+                                  setDialogState(() {});
+                                },
+                              )
+                            : null,
+                      ),
+                      onChanged: (_) => setDialogState(() {}),
+                    ),
+                    const SizedBox(height: 12),
+                    if (allKeywords.isNotEmpty) ...[
+                      const Text(
+                        'Wichtigste Schlagwörter:',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey),
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: allKeywords.map((kw) {
+                          final isSelected = query.toLowerCase() == kw.toLowerCase();
+                          return ActionChip(
+                            avatar: Icon(Icons.tag_rounded, size: 14, color: isSelected ? Colors.white : const Color(0xFF1565C0)),
+                            label: Text(kw),
+                            labelStyle: TextStyle(
+                              fontSize: 12,
+                              fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                              color: isSelected ? Colors.white : const Color(0xFF1565C0),
+                            ),
+                            backgroundColor: isSelected ? const Color(0xFF1565C0) : const Color(0xFFE3F2FD),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            onPressed: () {
+                              searchCtrl.text = kw;
+                              setDialogState(() {});
+                            },
+                          );
+                        }).toList(),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    if (query.isNotEmpty) ...[
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: matches.isNotEmpty ? const Color(0xFFE8F5E9) : const Color(0xFFFFEBEE),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              matches.isNotEmpty ? Icons.check_circle_outline : Icons.info_outline,
+                              size: 18,
+                              color: matches.isNotEmpty ? const Color(0xFF2E7D32) : Colors.red.shade700,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                matches.isNotEmpty
+                                    ? '${matches.length} Treffer für "$query" in Notiz gefunden.'
+                                    : 'Keine Treffer für "$query" im Text gefunden.',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                  color: matches.isNotEmpty ? const Color(0xFF2E7D32) : Colors.red.shade700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Schließen'),
+              ),
+              if (query.isNotEmpty)
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF1565C0),
+                    foregroundColor: Colors.white,
+                  ),
+                  icon: const Icon(Icons.edit_note_rounded, size: 18),
+                  label: const Text('Im Texteditor hervorheben'),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _toggleKeyboard(searchQuery: query);
+                  },
+                ),
+            ],
+          );
+        },
       ),
     );
   }
