@@ -107,6 +107,7 @@ class _TemplatePickerDialogState extends State<TemplatePickerDialog> {
     final theme = Theme.of(context);
 
     return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 620, maxHeight: 680),
@@ -175,14 +176,17 @@ class _TemplatePickerDialogState extends State<TemplatePickerDialog> {
               Expanded(
                 child: _isLoading
                     ? const Center(child: CircularProgressIndicator())
-                    : GridView.builder(
-                        itemCount: _templates.length,
-                        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: 2,
-                          childAspectRatio: 1.35,
-                          crossAxisSpacing: 12,
-                          mainAxisSpacing: 12,
-                        ),
+                    : LayoutBuilder(
+                        builder: (ctx, gridConstraints) {
+                          final isNarrow = gridConstraints.maxWidth < 380;
+                          return GridView.builder(
+                            itemCount: _templates.length,
+                            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: isNarrow ? 1 : 2,
+                              childAspectRatio: isNarrow ? 2.6 : 1.35,
+                              crossAxisSpacing: 10,
+                              mainAxisSpacing: 10,
+                            ),
                         itemBuilder: (ctx, idx) {
                           final template = _templates[idx];
                           final icon = _getIconForType(template.paperType);
@@ -248,7 +252,9 @@ class _TemplatePickerDialogState extends State<TemplatePickerDialog> {
                             ),
                           );
                         },
-                      ),
+                      );
+                    },
+                  ),
               ),
             ],
           ),

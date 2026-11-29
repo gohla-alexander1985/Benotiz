@@ -218,6 +218,21 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
     super.initState();
     _transformationController.addListener(_onZoomChanged);
     _loadInitialStrokes();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        final screenWidth = MediaQuery.of(context).size.width;
+        if (screenWidth < 920) {
+          _fitToScreenWidth(viewportWidth: screenWidth);
+        }
+      }
+    });
+  }
+
+  void _fitToScreenWidth({double? viewportWidth}) {
+    final vpWidth = viewportWidth ?? (mounted ? MediaQuery.of(context).size.width : 860.0);
+    const canvasTotalWidth = 860.0 + 48.0; // 860 + horizontal margins 24*2
+    final fitScale = (vpWidth / canvasTotalWidth).clamp(0.25, 1.2);
+    _zoomTo(fitScale);
   }
 
   void _onZoomChanged() {
@@ -1230,10 +1245,16 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final screenWidth = MediaQuery.of(context).size.width;
+    final isCompact = screenWidth < 720;
+
     return Scaffold(
-      backgroundColor: Colors.white,
+      backgroundColor: isDark ? const Color(0xFF0F172A) : const Color(0xFFE8EEF5),
       appBar: AppBar(
-        backgroundColor: Colors.white,
+        backgroundColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+        foregroundColor: isDark ? Colors.white : const Color(0xFF0D253F),
         elevation: 1,
         leading: IconButton(
           icon: const Icon(Icons.close_rounded),
@@ -1244,8 +1265,7 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
           children: [
             const Icon(Icons.draw_rounded, color: Color(0xFF1565C0)),
             const SizedBox(width: 8),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 220),
+            Flexible(
               child: Text(
                 widget.title != null && widget.title!.isNotEmpty
                     ? widget.title!
@@ -1258,97 +1278,124 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
               decoration: BoxDecoration(
-                color: const Color(0xFFD0E4FF),
+                color: isDark ? const Color(0xFF1E3A66) : const Color(0xFFD0E4FF),
                 borderRadius: BorderRadius.circular(6),
               ),
               child: Text(
                 widget.paperType.toUpperCase(),
-                style: const TextStyle(fontSize: 10, fontWeight: FontWeight.bold, color: Color(0xFF1565C0)),
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.bold,
+                  color: isDark ? const Color(0xFF90CAF9) : const Color(0xFF1565C0),
+                ),
               ),
             ),
           ],
         ),
         actions: [
-          // Zoom out (-)
-          IconButton(
-            icon: const Icon(Icons.remove_circle_outline_rounded, size: 20),
-            tooltip: 'Herauszoomen (-)',
-            onPressed: () {
-              final newScale = max(0.5, _currentScale - 0.2);
-              _zoomTo(newScale);
-            },
-          ),
-
-          // Zoom level indicator and reset to 100%
-          InkWell(
-            onTap: () => _zoomTo(1.0),
-            borderRadius: BorderRadius.circular(8),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-              decoration: BoxDecoration(
-                color: const Color(0xFFD0E4FF),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.zoom_in_rounded, size: 15, color: Color(0xFF1565C0)),
-                  const SizedBox(width: 4),
-                  Text(
-                    '${(_currentScale * 100).round()}%',
-                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 11, color: Color(0xFF1565C0)),
-                  ),
-                ],
+          // Zoom level indicator and reset to Fit/100%
+          Tooltip(
+            message: 'Tippen für Zoom / Anpassen',
+            child: InkWell(
+              onTap: () {
+                if ((_currentScale - 1.0).abs() < 0.08) {
+                  _fitToScreenWidth();
+                } else {
+                  _zoomTo(1.0);
+                }
+              },
+              borderRadius: BorderRadius.circular(8),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                decoration: BoxDecoration(
+                  color: isDark ? const Color(0xFF1E3A66) : const Color(0xFFD0E4FF),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.zoom_in_rounded, size: 15, color: isDark ? const Color(0xFF90CAF9) : const Color(0xFF1565C0)),
+                    const SizedBox(width: 4),
+                    Text(
+                      '${(_currentScale * 100).round()}%',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 11,
+                        color: isDark ? const Color(0xFF90CAF9) : const Color(0xFF1565C0),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
-
-          // Zoom in (+)
-          IconButton(
-            icon: const Icon(Icons.add_circle_outline_rounded, size: 20),
-            tooltip: 'Hineinzoomen (+)',
-            onPressed: () {
-              final newScale = min(3.5, _currentScale + 0.2);
-              _zoomTo(newScale);
-            },
           ),
           const SizedBox(width: 4),
 
-          // Palm Rejection & Finger Mode Toggle Button
-          Tooltip(
-            message: _fingerDrawingEnabled
-                ? 'Finger-Zeichnen aktiv (Tippen für Palm-Rejection & Zoom)'
-                : 'Palm-Rejection aktiv: Finger zoomen/verschieben, nur Stift zeichnet',
-            child: IconButton(
-              icon: Icon(
-                _fingerDrawingEnabled ? Icons.touch_app_rounded : Icons.pinch_rounded,
-                color: _fingerDrawingEnabled ? Colors.orange : const Color(0xFF1565C0),
-              ),
-              onPressed: () {
-                setState(() => _fingerDrawingEnabled = !_fingerDrawingEnabled);
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      _fingerDrawingEnabled
-                          ? '👉 Finger-Zeichnen eingeschaltet'
-                          : '✋ Finger-Zoom & Verschieben aktiv (Stift zeichnet)',
-                    ),
-                    duration: const Duration(seconds: 2),
-                  ),
-                );
-              },
-            ),
+          // An Bildschirm anpassen (Fit to Screen)
+          IconButton(
+            icon: const Icon(Icons.fit_screen_rounded, size: 20),
+            tooltip: 'An Bildschirm anpassen',
+            onPressed: () => _fitToScreenWidth(),
           ),
 
-          // Lineal Toggle
-          IconButton(
-            icon: Icon(
-              Icons.straighten_rounded,
-              color: _showRuler ? const Color(0xFF1565C0) : Colors.grey.shade700,
+          if (!isCompact) ...[
+            // Zoom out (-)
+            IconButton(
+              icon: const Icon(Icons.remove_circle_outline_rounded, size: 20),
+              tooltip: 'Herauszoomen (-)',
+              onPressed: () {
+                final newScale = max(0.25, _currentScale - 0.2);
+                _zoomTo(newScale);
+              },
             ),
-            tooltip: _showRuler ? 'Lineal ausblenden' : 'Lineal einblenden',
-            onPressed: () => setState(() => _showRuler = !_showRuler),
-          ),
+
+            // Zoom in (+)
+            IconButton(
+              icon: const Icon(Icons.add_circle_outline_rounded, size: 20),
+              tooltip: 'Hineinzoomen (+)',
+              onPressed: () {
+                final newScale = min(3.5, _currentScale + 0.2);
+                _zoomTo(newScale);
+              },
+            ),
+
+            // Palm Rejection & Finger Mode Toggle Button
+            Tooltip(
+              message: _fingerDrawingEnabled
+                  ? 'Finger-Zeichnen aktiv'
+                  : 'Palm-Rejection aktiv: Finger zoomen/verschieben, nur Stift zeichnet',
+              child: IconButton(
+                icon: Icon(
+                  _fingerDrawingEnabled ? Icons.touch_app_rounded : Icons.pinch_rounded,
+                  color: _fingerDrawingEnabled ? Colors.orange : const Color(0xFF1565C0),
+                ),
+                onPressed: () {
+                  setState(() => _fingerDrawingEnabled = !_fingerDrawingEnabled);
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        _fingerDrawingEnabled
+                            ? '👉 Finger-Zeichnen eingeschaltet'
+                            : '✋ Finger-Zoom & Verschieben aktiv (Stift zeichnet)',
+                      ),
+                      duration: const Duration(seconds: 2),
+                    ),
+                  );
+                },
+              ),
+            ),
+
+            // Lineal Toggle
+            IconButton(
+              icon: Icon(
+                Icons.straighten_rounded,
+                color: _showRuler ? const Color(0xFF1565C0) : (isDark ? Colors.grey.shade400 : Colors.grey.shade700),
+              ),
+              tooltip: _showRuler ? 'Lineal ausblenden' : 'Lineal einblenden',
+              onPressed: () => setState(() => _showRuler = !_showRuler),
+            ),
+          ],
+
           IconButton(
             icon: const Icon(Icons.undo_rounded),
             tooltip: 'Rückgängig',
@@ -1359,23 +1406,98 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
             tooltip: 'Wiederholen',
             onPressed: _redoStack.isNotEmpty ? _redo : null,
           ),
-          IconButton(
-            icon: const Icon(Icons.delete_sweep_rounded),
-            tooltip: 'Alles löschen',
-            onPressed: _strokes.isNotEmpty ? _clearCanvas : null,
-          ),
-          const SizedBox(width: 8),
+
+          if (isCompact) ...[
+            PopupMenuButton<String>(
+              icon: const Icon(Icons.more_vert_rounded),
+              tooltip: 'Weitere Werkzeuge',
+              onSelected: (val) {
+                if (val == 'ruler') {
+                  setState(() => _showRuler = !_showRuler);
+                } else if (val == 'palm') {
+                  setState(() => _fingerDrawingEnabled = !_fingerDrawingEnabled);
+                } else if (val == 'clear') {
+                  if (_strokes.isNotEmpty) _clearCanvas();
+                } else if (val == 'zoom_in') {
+                  _zoomTo(min(3.5, _currentScale + 0.2));
+                } else if (val == 'zoom_out') {
+                  _zoomTo(max(0.25, _currentScale - 0.2));
+                }
+              },
+              itemBuilder: (ctx) => [
+                PopupMenuItem(
+                  value: 'ruler',
+                  child: Row(
+                    children: [
+                      Icon(Icons.straighten_rounded, size: 18, color: _showRuler ? const Color(0xFF1565C0) : null),
+                      const SizedBox(width: 10),
+                      Text(_showRuler ? 'Lineal ausblenden' : 'Lineal einblenden'),
+                    ],
+                  ),
+                ),
+                PopupMenuItem(
+                  value: 'palm',
+                  child: Row(
+                    children: [
+                      Icon(_fingerDrawingEnabled ? Icons.touch_app_rounded : Icons.pinch_rounded, size: 18, color: _fingerDrawingEnabled ? Colors.orange : const Color(0xFF1565C0)),
+                      const SizedBox(width: 10),
+                      Text(_fingerDrawingEnabled ? 'Finger-Zoom aktivieren' : 'Finger-Zeichnen aktivieren'),
+                    ],
+                  ),
+                ),
+                const PopupMenuItem(
+                  value: 'zoom_in',
+                  child: Row(
+                    children: [
+                      Icon(Icons.add_circle_outline_rounded, size: 18),
+                      SizedBox(width: 10),
+                      Text('Hineinzoomen (+)'),
+                    ],
+                  ),
+                ),
+                const PopupMenuItem(
+                  value: 'zoom_out',
+                  child: Row(
+                    children: [
+                      Icon(Icons.remove_circle_outline_rounded, size: 18),
+                      SizedBox(width: 10),
+                      Text('Herauszoomen (-)'),
+                    ],
+                  ),
+                ),
+                const PopupMenuItem(
+                  value: 'clear',
+                  child: Row(
+                    children: [
+                      Icon(Icons.delete_sweep_rounded, size: 18, color: Colors.red),
+                      SizedBox(width: 10),
+                      Text('Alles löschen', style: TextStyle(color: Colors.red)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ] else ...[
+            IconButton(
+              icon: const Icon(Icons.delete_sweep_rounded),
+              tooltip: 'Alles löschen',
+              onPressed: _strokes.isNotEmpty ? _clearCanvas : null,
+            ),
+          ],
+
+          const SizedBox(width: 4),
           ElevatedButton.icon(
             style: ElevatedButton.styleFrom(
               backgroundColor: const Color(0xFF1565C0),
               foregroundColor: Colors.white,
+              padding: EdgeInsets.symmetric(horizontal: isCompact ? 10 : 14, vertical: 8),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
             ),
             onPressed: _saveAndExit,
-            icon: const Icon(Icons.check_rounded),
-            label: const Text('Speichern'),
+            icon: const Icon(Icons.check_rounded, size: 16),
+            label: Text(isCompact ? 'OK' : 'Speichern'),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 8),
         ],
       ),
       body: Stack(
@@ -1386,8 +1508,8 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF3F7FC),
-                  border: Border(bottom: BorderSide(color: Colors.grey.shade300)),
+                  color: isDark ? const Color(0xFF182647) : const Color(0xFFF3F7FC),
+                  border: Border(bottom: BorderSide(color: isDark ? const Color(0xFF283B63) : Colors.grey.shade300)),
                 ),
                 child: SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
@@ -1645,10 +1767,10 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
               // Interactive Stylus Drawing Canvas with A4 background & Pinch-to-Zoom
               Expanded(
                 child: Container(
-                  color: const Color(0xFFE8EEF5), // Schreibtisch-Hintergrund
+                  color: isDark ? const Color(0xFF0F172A) : const Color(0xFFE8EEF5), // Schreibtisch-Hintergrund
                   child: InteractiveViewer(
                     transformationController: _transformationController,
-                    minScale: 0.5,
+                    minScale: 0.25,
                     maxScale: 3.5,
                     boundaryMargin: const EdgeInsets.all(500),
                     panEnabled: _isPanMode,
@@ -1671,11 +1793,11 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
                         height: 1220,
                         margin: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
                         decoration: BoxDecoration(
-                          color: Colors.white,
+                          color: isDark ? const Color(0xFF1E293B) : Colors.white,
                           borderRadius: BorderRadius.circular(8),
                           boxShadow: [
                             BoxShadow(
-                              color: Colors.black.withAlpha(25),
+                              color: Colors.black.withAlpha(isDark ? 60 : 25),
                               blurRadius: 15,
                               offset: const Offset(0, 4),
                             ),
@@ -1692,7 +1814,10 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
                             fit: StackFit.expand,
                             children: [
                               CustomPaint(
-                                painter: A4PaperPainter(paperType: widget.paperType),
+                                painter: A4PaperPainter(
+                                  paperType: widget.paperType,
+                                  isDark: isDark,
+                                ),
                                 foregroundPainter: StylusCanvasPainter(
                                   strokes: _strokes,
                                   currentStroke: _currentStroke,

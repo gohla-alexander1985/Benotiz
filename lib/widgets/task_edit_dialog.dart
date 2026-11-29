@@ -538,72 +538,83 @@ class _TaskEditDialogState extends State<TaskEditDialog> {
     final dateFormat = DateFormat('dd.MM.yyyy, HH:mm', 'de_DE');
 
     return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 520),
         child: Padding(
-          padding: const EdgeInsets.all(22.0),
+          padding: const EdgeInsets.all(20.0),
           child: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: theme.colorScheme.primaryContainer,
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Icon(
-                        _inputMode == 'stylus' ? Icons.draw_rounded : Icons.check_circle_outline_rounded,
-                        color: theme.colorScheme.primary,
-                      ),
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            widget.task == null ? 'Neue Aufgabe' : 'Aufgabe bearbeiten',
-                            style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
+                LayoutBuilder(
+                  builder: (context, headerConstraints) {
+                    final isSmall = headerConstraints.maxWidth < 420;
+                    return Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: theme.colorScheme.primaryContainer,
+                            borderRadius: BorderRadius.circular(12),
                           ),
-                          Text(
-                            _inputMode == 'stylus'
-                                ? '✍️ Stifteingabe'
-                                : '⌨️ Tastatureingabe',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: isDark ? const Color(0xFF90CAF9) : Colors.grey.shade600,
-                            ),
+                          child: Icon(
+                            _inputMode == 'stylus' ? Icons.draw_rounded : Icons.check_circle_outline_rounded,
+                            color: theme.colorScheme.primary,
                           ),
-                        ],
-                      ),
-                    ),
-                    // Toggle keyboard / stylus button
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                      ),
-                      icon: Icon(
-                        _inputMode == 'stylus' ? Icons.keyboard_rounded : Icons.draw_rounded,
-                        size: 16,
-                      ),
-                      label: Text(
-                        _inputMode == 'stylus' ? 'Tastatur verwenden' : 'Stifteingabe',
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                      onPressed: () {
-                        setState(() {
-                          _inputMode = _inputMode == 'stylus' ? 'keyboard' : 'stylus';
-                        });
-                      },
-                    ),
-                  ],
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                widget.task == null ? 'Neue Aufgabe' : 'Aufgabe bearbeiten',
+                                style: (isSmall ? theme.textTheme.titleMedium : theme.textTheme.titleLarge)?.copyWith(fontWeight: FontWeight.bold),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              Text(
+                                _inputMode == 'stylus'
+                                    ? '✍️ Stifteingabe'
+                                    : '⌨️ Tastatureingabe',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: isDark ? const Color(0xFF90CAF9) : Colors.grey.shade600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        // Toggle keyboard / stylus button
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                          icon: Icon(
+                            _inputMode == 'stylus' ? Icons.keyboard_rounded : Icons.draw_rounded,
+                            size: 16,
+                          ),
+                          label: Text(
+                            isSmall
+                                ? (_inputMode == 'stylus' ? 'Tastatur' : 'Stift')
+                                : (_inputMode == 'stylus' ? 'Tastatur verwenden' : 'Stifteingabe'),
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          onPressed: () {
+                            setState(() {
+                              _inputMode = _inputMode == 'stylus' ? 'keyboard' : 'stylus';
+                            });
+                          },
+                        ),
+                      ],
+                    );
+                  },
                 ),
                 const SizedBox(height: 16),
 

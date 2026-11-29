@@ -214,6 +214,7 @@ class _TaskShareDialogState extends State<TaskShareDialog> {
     final taskUrl = TaskService.instance.generateTaskShareLink(task);
 
     return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 540),

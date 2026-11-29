@@ -168,11 +168,12 @@ class _UserEditDialogState extends State<UserEditDialog> {
     final isEditing = widget.user != null;
 
     return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 500),
         child: Padding(
-          padding: const EdgeInsets.all(24.0),
+          padding: const EdgeInsets.all(22.0),
           child: SingleChildScrollView(
             child: Form(
               key: _formKey,
@@ -225,45 +226,87 @@ class _UserEditDialogState extends State<UserEditDialog> {
                   ),
                   const SizedBox(height: 20),
 
-                  // Name fields
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextFormField(
-                          controller: _firstNameController,
-                          textCapitalization: TextCapitalization.words,
-                          decoration: const InputDecoration(
-                            labelText: 'Vorname *',
-                            hintText: 'z.B. Alexander',
-                            prefixIcon: Icon(Icons.badge_outlined),
+                  // Name fields (responsive)
+                  LayoutBuilder(
+                    builder: (context, nameConstraints) {
+                      final isNarrow = nameConstraints.maxWidth < 360;
+                      if (isNarrow) {
+                        return Column(
+                          children: [
+                            TextFormField(
+                              controller: _firstNameController,
+                              textCapitalization: TextCapitalization.words,
+                              decoration: const InputDecoration(
+                                labelText: 'Vorname *',
+                                hintText: 'z.B. Alexander',
+                                prefixIcon: Icon(Icons.badge_outlined),
+                              ),
+                              validator: (val) {
+                                if ((val == null || val.trim().isEmpty) && _lastNameController.text.trim().isEmpty) {
+                                  return 'Bitte Namen eingeben';
+                                }
+                                return null;
+                              },
+                            ),
+                            const SizedBox(height: 12),
+                            TextFormField(
+                              controller: _lastNameController,
+                              textCapitalization: TextCapitalization.words,
+                              decoration: const InputDecoration(
+                                labelText: 'Nachname *',
+                                hintText: 'z.B. Gohla',
+                                prefixIcon: Icon(Icons.person_outline),
+                              ),
+                              validator: (val) {
+                                if ((val == null || val.trim().isEmpty) && _firstNameController.text.trim().isEmpty) {
+                                  return 'Bitte Namen eingeben';
+                                }
+                                return null;
+                              },
+                            ),
+                          ],
+                        );
+                      }
+                      return Row(
+                        children: [
+                          Expanded(
+                            child: TextFormField(
+                              controller: _firstNameController,
+                              textCapitalization: TextCapitalization.words,
+                              decoration: const InputDecoration(
+                                labelText: 'Vorname *',
+                                hintText: 'z.B. Alexander',
+                                prefixIcon: Icon(Icons.badge_outlined),
+                              ),
+                              validator: (val) {
+                                if ((val == null || val.trim().isEmpty) && _lastNameController.text.trim().isEmpty) {
+                                  return 'Bitte Namen eingeben';
+                                }
+                                return null;
+                              },
+                            ),
                           ),
-                          validator: (val) {
-                            if ((val == null || val.trim().isEmpty) && _lastNameController.text.trim().isEmpty) {
-                              return 'Bitte Namen eingeben';
-                            }
-                            return null;
-                          },
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: TextFormField(
-                          controller: _lastNameController,
-                          textCapitalization: TextCapitalization.words,
-                          decoration: const InputDecoration(
-                            labelText: 'Nachname *',
-                            hintText: 'z.B. Gohla',
-                            prefixIcon: Icon(Icons.person_outline),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: TextFormField(
+                              controller: _lastNameController,
+                              textCapitalization: TextCapitalization.words,
+                              decoration: const InputDecoration(
+                                labelText: 'Nachname *',
+                                hintText: 'z.B. Gohla',
+                                prefixIcon: Icon(Icons.person_outline),
+                              ),
+                              validator: (val) {
+                                if ((val == null || val.trim().isEmpty) && _firstNameController.text.trim().isEmpty) {
+                                  return 'Bitte Namen eingeben';
+                                }
+                                return null;
+                              },
+                            ),
                           ),
-                          validator: (val) {
-                            if ((val == null || val.trim().isEmpty) && _firstNameController.text.trim().isEmpty) {
-                              return 'Bitte Namen eingeben';
-                            }
-                            return null;
-                          },
-                        ),
-                      ),
-                    ],
+                        ],
+                      );
+                    },
                   ),
                   const SizedBox(height: 14),
 
@@ -420,60 +463,126 @@ class _UserEditDialogState extends State<UserEditDialog> {
                     ),
                   const SizedBox(height: 24),
 
-                  // Actions
-                  Row(
-                    children: [
-                      if (isEditing)
-                        IconButton(
-                          icon: const Icon(Icons.delete_outline_rounded, color: Colors.red),
-                          tooltip: 'Benutzer löschen',
-                          onPressed: () async {
-                            final confirm = await showDialog<bool>(
-                              context: context,
-                              builder: (ctx) => AlertDialog(
-                                title: const Text('Benutzer löschen?'),
-                                content: Text('Möchtest du "${widget.user!.fullName}" wirklich löschen?'),
-                                actions: [
-                                  TextButton(
-                                    onPressed: () => Navigator.pop(ctx, false),
-                                    child: const Text('Abbrechen'),
-                                  ),
-                                  ElevatedButton(
-                                    style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
-                                    onPressed: () => Navigator.pop(ctx, true),
-                                    child: const Text('Löschen', style: TextStyle(color: Colors.white)),
-                                  ),
-                                ],
+                  // Responsive Actions
+                  LayoutBuilder(
+                    builder: (context, btnConstraints) {
+                      final isNarrow = btnConstraints.maxWidth < 360;
+                      if (isNarrow) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            ElevatedButton.icon(
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: theme.colorScheme.primary,
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(vertical: 13),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                               ),
-                            );
+                              icon: const Icon(Icons.check_rounded, size: 18),
+                              label: Text(isEditing ? 'Speichern' : 'Benutzer anlegen',
+                                  style: const TextStyle(fontWeight: FontWeight.bold)),
+                              onPressed: _save,
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                if (isEditing)
+                                  TextButton.icon(
+                                    icon: const Icon(Icons.delete_outline_rounded, color: Colors.red, size: 18),
+                                    label: const Text('Löschen', style: TextStyle(color: Colors.red)),
+                                    onPressed: () async {
+                                      final confirm = await showDialog<bool>(
+                                        context: context,
+                                        builder: (ctx) => AlertDialog(
+                                          title: const Text('Benutzer löschen?'),
+                                          content: Text('Möchtest du "${widget.user!.fullName}" wirklich löschen?'),
+                                          actions: [
+                                            TextButton(
+                                              onPressed: () => Navigator.pop(ctx, false),
+                                              child: const Text('Abbrechen'),
+                                            ),
+                                            ElevatedButton(
+                                              style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+                                              onPressed: () => Navigator.pop(ctx, true),
+                                              child: const Text('Löschen', style: TextStyle(color: Colors.white)),
+                                            ),
+                                          ],
+                                        ),
+                                      );
 
-                            if (confirm == true) {
-                              await UserService.instance.deleteUser(widget.user!.id);
-                              if (context.mounted) {
-                                Navigator.pop(context);
-                              }
-                            }
-                          },
-                        ),
-                      const Spacer(),
-                      TextButton(
-                        onPressed: () => Navigator.pop(context),
-                        child: const Text('Abbrechen'),
-                      ),
-                      const SizedBox(width: 8),
-                      ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: theme.colorScheme.primary,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        ),
-                        icon: const Icon(Icons.check_rounded, size: 18),
-                        label: Text(isEditing ? 'Speichern' : 'Benutzer anlegen',
-                            style: const TextStyle(fontWeight: FontWeight.bold)),
-                        onPressed: _save,
-                      ),
-                    ],
+                                      if (confirm == true) {
+                                        await UserService.instance.deleteUser(widget.user!.id);
+                                        if (context.mounted) {
+                                          Navigator.pop(context);
+                                        }
+                                      }
+                                    },
+                                  ),
+                                TextButton(
+                                  onPressed: () => Navigator.pop(context),
+                                  child: const Text('Abbrechen'),
+                                ),
+                              ],
+                            ),
+                          ],
+                        );
+                      }
+                      return Row(
+                        children: [
+                          if (isEditing)
+                            IconButton(
+                              icon: const Icon(Icons.delete_outline_rounded, color: Colors.red),
+                              tooltip: 'Benutzer löschen',
+                              onPressed: () async {
+                                final confirm = await showDialog<bool>(
+                                  context: context,
+                                  builder: (ctx) => AlertDialog(
+                                    title: const Text('Benutzer löschen?'),
+                                    content: Text('Möchtest du "${widget.user!.fullName}" wirklich löschen?'),
+                                    actions: [
+                                      TextButton(
+                                        onPressed: () => Navigator.pop(ctx, false),
+                                        child: const Text('Abbrechen'),
+                                      ),
+                                      ElevatedButton(
+                                        style: ElevatedButton.styleFrom(backgroundColor: Colors.red),
+                                        onPressed: () => Navigator.pop(ctx, true),
+                                        child: const Text('Löschen', style: TextStyle(color: Colors.white)),
+                                      ),
+                                    ],
+                                  ),
+                                );
+
+                                if (confirm == true) {
+                                  await UserService.instance.deleteUser(widget.user!.id);
+                                  if (context.mounted) {
+                                    Navigator.pop(context);
+                                  }
+                                }
+                              },
+                            ),
+                          const Spacer(),
+                          TextButton(
+                            onPressed: () => Navigator.pop(context),
+                            child: const Text('Abbrechen'),
+                          ),
+                          const SizedBox(width: 8),
+                          ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: theme.colorScheme.primary,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                            icon: const Icon(Icons.check_rounded, size: 18),
+                            label: Text(isEditing ? 'Speichern' : 'Benutzer anlegen',
+                                style: const TextStyle(fontWeight: FontWeight.bold)),
+                            onPressed: _save,
+                          ),
+                        ],
+                      );
+                    },
                   ),
                 ],
               ),

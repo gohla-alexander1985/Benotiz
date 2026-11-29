@@ -3,55 +3,71 @@ import 'package:flutter/material.dart';
 class A4PaperSheet extends StatelessWidget {
   final String paperType; // 'blank', 'grid', 'lined', 'dots', 'cornell', 'meeting', 'planner', 'custom'
   final String? backgroundImageBase64;
+  final bool? isDarkMode;
   final Widget child;
 
   const A4PaperSheet({
     super.key,
     required this.paperType,
     this.backgroundImageBase64,
+    this.isDarkMode,
     required this.child,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(
-          maxWidth: 820, // Standard DIN A4 width on tablet / desktop screens
-          minHeight: 820 * 1.4142, // DIN A4 Aspect Ratio 1 : √2 (1.4142)
-        ),
-        child: Container(
-          margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(8),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withAlpha(20),
-                blurRadius: 16,
-                spreadRadius: 2,
-                offset: const Offset(0, 4),
-              ),
-            ],
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: CustomPaint(
-            painter: A4PaperPainter(
-              paperType: paperType,
-              backgroundImageBase64: backgroundImageBase64,
+    final theme = Theme.of(context);
+    final isDark = isDarkMode ?? (theme.brightness == Brightness.dark);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final screenWidth = MediaQuery.of(context).size.width;
+        final availableWidth = constraints.maxWidth.isFinite ? constraints.maxWidth : screenWidth;
+        // Dynamisch an den Bildschirm anpassen (auf Smartphones volle Breite minus Rand, auf Tablet/Desktop bis 820px)
+        final sheetWidth = availableWidth > 844 ? 820.0 : (availableWidth - 16.0).clamp(260.0, 820.0);
+        final minSheetHeight = sheetWidth * 1.4142; // DIN A4 Seitenverhältnis 1 : √2 (1.4142)
+
+        return Center(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: sheetWidth,
+              minHeight: minSheetHeight,
             ),
-            child: Padding(
-              padding: EdgeInsets.only(
-                left: paperType == 'lined' ? 48.0 : (paperType == 'cornell' ? 24.0 : 32.0),
-                right: 32.0,
-                top: 36.0,
-                bottom: paperType == 'cornell' ? 140.0 : 40.0,
+            child: Container(
+              margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF1E293B) : Colors.white,
+                borderRadius: BorderRadius.circular(8),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withAlpha(isDark ? 50 : 20),
+                    blurRadius: 16,
+                    spreadRadius: 2,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
               ),
-              child: child,
+              clipBehavior: Clip.antiAlias,
+              child: CustomPaint(
+                painter: A4PaperPainter(
+                  paperType: paperType,
+                  backgroundImageBase64: backgroundImageBase64,
+                  isDark: isDark,
+                ),
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    left: paperType == 'lined' ? (sheetWidth < 400 ? 36.0 : 46.0) : (paperType == 'cornell' ? (sheetWidth < 400 ? 16.0 : 24.0) : (sheetWidth < 400 ? 20.0 : 30.0)),
+                    right: sheetWidth < 400 ? 18.0 : 30.0,
+                    top: sheetWidth < 400 ? 24.0 : 34.0,
+                    bottom: paperType == 'cornell' ? 120.0 : 36.0,
+                  ),
+                  child: child,
+                ),
+              ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
@@ -59,10 +75,12 @@ class A4PaperSheet extends StatelessWidget {
 class A4PaperPainter extends CustomPainter {
   final String paperType;
   final String? backgroundImageBase64;
+  final bool isDark;
 
   A4PaperPainter({
     required this.paperType,
     this.backgroundImageBase64,
+    this.isDark = false,
   });
 
   @override
@@ -80,16 +98,11 @@ class A4PaperPainter extends CustomPainter {
     } else if (paperType == 'meeting') {
       _paintMeeting(canvas, size);
     }
-
-    if (backgroundImageBase64 != null && backgroundImageBase64!.isNotEmpty) {
-      // Background image watermark / template overlay
-      // Note: rendered via image decoder or UI if needed
-    }
   }
 
   void _paintGrid(Canvas canvas, Size size) {
     final paint = Paint()
-      ..color = const Color(0xFFD6E4F0) // Soft A4 Grid Blue
+      ..color = isDark ? const Color(0xFF334155) : const Color(0xFFD6E4F0) // Soft A4 Grid
       ..strokeWidth = 0.8;
 
     const step = 20.0; // ~5mm scale
@@ -103,11 +116,11 @@ class A4PaperPainter extends CustomPainter {
 
   void _paintLined(Canvas canvas, Size size) {
     final linePaint = Paint()
-      ..color = const Color(0xFFCFD8DC)
+      ..color = isDark ? const Color(0xFF334155) : const Color(0xFFCFD8DC)
       ..strokeWidth = 0.8;
 
     final marginPaint = Paint()
-      ..color = const Color(0xFFEF9A9A) // Classic Red Margin line
+      ..color = isDark ? const Color(0xFFE57373) : const Color(0xFFEF9A9A) // Margin line
       ..strokeWidth = 1.2;
 
     const lineSpacing = 28.0;
@@ -123,7 +136,7 @@ class A4PaperPainter extends CustomPainter {
 
   void _paintDots(Canvas canvas, Size size) {
     final dotPaint = Paint()
-      ..color = const Color(0xFF90A4AE).withAlpha(150)
+      ..color = isDark ? const Color(0xFF475569) : const Color(0xFF90A4AE).withAlpha(150)
       ..style = PaintingStyle.fill;
 
     const step = 22.0;
@@ -136,17 +149,17 @@ class A4PaperPainter extends CustomPainter {
 
   void _paintCornell(Canvas canvas, Size size) {
     final linePaint = Paint()
-      ..color = const Color(0xFFCFD8DC)
+      ..color = isDark ? const Color(0xFF334155) : const Color(0xFFCFD8DC)
       ..strokeWidth = 0.8;
 
     final dividerPaint = Paint()
-      ..color = const Color(0xFF1565C0).withAlpha(120)
+      ..color = isDark ? const Color(0xFF60A5FA).withAlpha(150) : const Color(0xFF1565C0).withAlpha(120)
       ..strokeWidth = 1.8;
 
-    // Cornell layout: Vertical cue column at 200px
-    const cueColumnWidth = 200.0;
+    // Cornell layout: Vertical cue column
+    final cueColumnWidth = (size.width * 0.28).clamp(80.0, 200.0);
     canvas.drawLine(
-      const Offset(cueColumnWidth, 50),
+      Offset(cueColumnWidth, 50),
       Offset(cueColumnWidth, size.height - 120),
       dividerPaint,
     );
@@ -167,7 +180,7 @@ class A4PaperPainter extends CustomPainter {
 
   void _paintMeeting(Canvas canvas, Size size) {
     final paint = Paint()
-      ..color = const Color(0xFFE2E8F0)
+      ..color = isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0)
       ..strokeWidth = 0.8;
 
     const step = 24.0;
@@ -179,5 +192,6 @@ class A4PaperPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant A4PaperPainter oldDelegate) =>
       oldDelegate.paperType != paperType ||
-      oldDelegate.backgroundImageBase64 != backgroundImageBase64;
+      oldDelegate.backgroundImageBase64 != backgroundImageBase64 ||
+      oldDelegate.isDark != isDark;
 }

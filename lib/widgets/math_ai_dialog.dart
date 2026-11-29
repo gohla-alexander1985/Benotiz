@@ -101,6 +101,7 @@ class _MathAIDialogState extends State<MathAIDialog> {
     final hasDrawing = widget.drawingImageBase64 != null;
 
     return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 540),

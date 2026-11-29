@@ -457,7 +457,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           child: LayoutBuilder(
                             builder: (context, constraints) {
                               final crossAxisCount = _isGridView
-                                  ? (constraints.maxWidth > 800 ? 3 : (constraints.maxWidth > 500 ? 2 : 2))
+                                  ? (constraints.maxWidth > 900 ? 3 : (constraints.maxWidth > 550 ? 2 : 1))
                                   : 1;
 
                               return SingleChildScrollView(
@@ -506,12 +506,31 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ],
         ),
-      floatingActionButton: FloatingActionButton.extended(
-        heroTag: 'fab_home_new_note',
-        onPressed: _createNewNoteWithTemplate,
-        icon: const Icon(Icons.add_rounded),
-        label: const Text('Neue A4 Notiz'),
+      floatingActionButton: LayoutBuilder(
+        builder: (context, constraints) {
+          final screenWidth = MediaQuery.of(context).size.width;
+          if (screenWidth < 600) {
+            return Container(
+              width: screenWidth - 32,
+              padding: const EdgeInsets.symmetric(horizontal: 0),
+              child: FloatingActionButton.extended(
+                heroTag: 'fab_home_new_note',
+                onPressed: _createNewNoteWithTemplate,
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('Neue A4 Notiz erstellen', style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            );
+          } else {
+            return FloatingActionButton.extended(
+              heroTag: 'fab_home_new_note',
+              onPressed: _createNewNoteWithTemplate,
+              icon: const Icon(Icons.add_rounded),
+              label: const Text('Neue A4 Notiz'),
+            );
+          }
+        },
       ),
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
     );
   }
 

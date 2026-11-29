@@ -114,6 +114,7 @@ class _TaskDetailDialogState extends State<TaskDetailDialog> {
     final isOverdue = _task.isOverdue;
 
     return Dialog(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 20),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 540, maxHeight: 680),

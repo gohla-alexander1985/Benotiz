@@ -708,9 +708,10 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
         }
       },
       child: Scaffold(
-        backgroundColor: const Color(0xFFE8EEF5), // Desk/Table background
+        backgroundColor: isDark ? const Color(0xFF0F172A) : const Color(0xFFE8EEF5), // Desk/Table background
         appBar: AppBar(
-          backgroundColor: Colors.white,
+          backgroundColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+          foregroundColor: isDark ? Colors.white : const Color(0xFF0D253F),
           elevation: 1,
           leading: IconButton(
             icon: const Icon(Icons.arrow_back_rounded),
@@ -1128,87 +1129,108 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
                       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                       decoration: BoxDecoration(
-                        color: _keyboardEnabled ? const Color(0xFFE8F5E9) : const Color(0xFFE3F2FD),
+                        color: _keyboardEnabled
+                            ? (isDark ? const Color(0xFF132E1B) : const Color(0xFFE8F5E9))
+                            : (isDark ? const Color(0xFF142442) : const Color(0xFFE3F2FD)),
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(
-                          color: _keyboardEnabled ? const Color(0xFFA5D6A7) : const Color(0xFF90CAF9),
+                          color: _keyboardEnabled
+                              ? (isDark ? const Color(0xFF2E7D32) : const Color(0xFFA5D6A7))
+                              : (isDark ? const Color(0xFF1D3557) : const Color(0xFF90CAF9)),
                         ),
                       ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            _keyboardEnabled ? Icons.keyboard_rounded : Icons.draw_rounded,
-                            size: 20,
-                            color: _keyboardEnabled ? const Color(0xFF2E7D32) : const Color(0xFF1565C0),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  _keyboardEnabled
-                                      ? '⌨️ Tastatur aktiv (Tipp-Modus)'
-                                      : '✍️ Stift-Modus aktiv (Lenovo Pen)',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.bold,
-                                    color: _keyboardEnabled ? const Color(0xFF1B5E20) : const Color(0xFF0D47A1),
-                                  ),
-                                ),
-                                Text(
-                                  _keyboardEnabled
-                                      ? 'Tastatur ist aktiv. Tippe auf "Stift-Modus" zum Ausblenden.'
-                                      : 'Tastatur ist gesperrt. Tippe auf "Tastatur aktivieren" zum Tippen.',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color: _keyboardEnabled ? Colors.green.shade800 : Colors.blue.shade800,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          if (!_keyboardEnabled)
-                            OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(
-                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                                visualDensity: VisualDensity.compact,
+                      child: LayoutBuilder(
+                        builder: (context, bannerConstraints) {
+                          final isNarrow = bannerConstraints.maxWidth < 420;
+                          return Row(
+                            children: [
+                              Icon(
+                                _keyboardEnabled ? Icons.keyboard_rounded : Icons.draw_rounded,
+                                size: 20,
+                                color: _keyboardEnabled
+                                    ? (isDark ? const Color(0xFF81C784) : const Color(0xFF2E7D32))
+                                    : (isDark ? const Color(0xFF90CAF9) : const Color(0xFF1565C0)),
                               ),
-                              icon: const Icon(Icons.edit_rounded, size: 14),
-                              label: const Text('Zeichnen', style: TextStyle(fontSize: 11)),
-                              onPressed: _openStylusCanvas,
-                            ),
-                          const SizedBox(width: 6),
-                          ElevatedButton.icon(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: _keyboardEnabled ? Colors.white : const Color(0xFF1565C0),
-                              foregroundColor: _keyboardEnabled ? const Color(0xFF2E7D32) : Colors.white,
-                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                              visualDensity: VisualDensity.compact,
-                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                            ),
-                            icon: Icon(
-                              _keyboardEnabled ? Icons.draw_rounded : Icons.keyboard_rounded,
-                              size: 15,
-                            ),
-                            label: Text(
-                              _keyboardEnabled ? 'Stift-Modus' : 'Tastatur aktivieren',
-                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                            ),
-                            onPressed: _toggleKeyboard,
-                          ),
-                        ],
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      _keyboardEnabled
+                                          ? (isNarrow ? '⌨️ Tastatur aktiv' : '⌨️ Tastatur aktiv (Tipp-Modus)')
+                                          : (isNarrow ? '✍️ Stift-Modus' : '✍️ Stift-Modus aktiv (Lenovo Pen)'),
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.bold,
+                                        color: _keyboardEnabled
+                                            ? (isDark ? const Color(0xFF81C784) : const Color(0xFF1B5E20))
+                                            : (isDark ? const Color(0xFF90CAF9) : const Color(0xFF0D47A1)),
+                                      ),
+                                    ),
+                                    if (!isNarrow)
+                                      Text(
+                                        _keyboardEnabled
+                                            ? 'Tastatur ist aktiv. Tippe auf "Stift-Modus" zum Ausblenden.'
+                                            : 'Tastatur ist gesperrt. Tippe auf "Tastatur aktivieren" zum Tippen.',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          color: _keyboardEnabled
+                                              ? (isDark ? Colors.green.shade300 : Colors.green.shade800)
+                                              : (isDark ? Colors.blue.shade300 : Colors.blue.shade800),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              if (!_keyboardEnabled)
+                                OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                  icon: const Icon(Icons.edit_rounded, size: 14),
+                                  label: Text(isNarrow ? 'Zeichnen' : 'A4 Zeichnen', style: const TextStyle(fontSize: 11)),
+                                  onPressed: _openStylusCanvas,
+                                ),
+                              const SizedBox(width: 6),
+                              ElevatedButton.icon(
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: _keyboardEnabled
+                                      ? (isDark ? const Color(0xFF2E7D32) : Colors.white)
+                                      : const Color(0xFF1565C0),
+                                  foregroundColor: _keyboardEnabled
+                                      ? (isDark ? Colors.white : const Color(0xFF2E7D32))
+                                      : Colors.white,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                  visualDensity: VisualDensity.compact,
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                ),
+                                icon: Icon(
+                                  _keyboardEnabled ? Icons.draw_rounded : Icons.keyboard_rounded,
+                                  size: 15,
+                                ),
+                                label: Text(
+                                  _keyboardEnabled ? 'Stift-Modus' : 'Tastatur aktivieren',
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                ),
+                                onPressed: _toggleKeyboard,
+                              ),
+                            ],
+                          );
+                        },
                       ),
                     ),
 
                   // Title & Body in authentic DIN A4 Paper Sheet
                   Expanded(
                     child: SingleChildScrollView(
-                      padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 12.0),
+                      padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 10.0),
                       child: A4PaperSheet(
                         paperType: _currentNote.paperType,
                         backgroundImageBase64: _currentNote.templateImageBase64,
+                        isDarkMode: isDark,
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
@@ -1226,10 +1248,10 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
                                   );
                                 }
                               },
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 24,
                                 fontWeight: FontWeight.bold,
-                                color: Color(0xFF0D253F),
+                                color: isDark ? const Color(0xFFF1F5F9) : const Color(0xFF0D253F),
                               ),
                               decoration: InputDecoration(
                                 hintText: _keyboardEnabled ? 'Titel der Notiz...' : '✍️ Titel (Tastatur oben aktivieren zum Editieren)...',
@@ -1237,7 +1259,7 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
                               ),
                               maxLines: null,
                             ),
-                            const Divider(color: Color(0xFFE2E8F0), height: 20),
+                            Divider(color: isDark ? const Color(0xFF334155) : const Color(0xFFE2E8F0), height: 20),
                             TextField(
                               controller: _contentController,
                               focusNode: _contentFocusNode,
@@ -1252,10 +1274,10 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
                                   );
                                 }
                               },
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 16,
                                 height: 1.6,
-                                color: Color(0xFF1E293B),
+                                color: isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1E293B),
                               ),
                               decoration: InputDecoration(
                                 hintText: _keyboardEnabled
