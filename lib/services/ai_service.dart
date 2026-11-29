@@ -350,12 +350,27 @@ class AIService {
     final apiKey = await getApiKey();
 
     Uint8List? bytes = audioBytes;
-    if (bytes == null && filePath != null && !kIsWeb) {
-      final file = File(filePath);
-      if (await file.exists()) {
-        bytes = await file.readAsBytes();
+    if (bytes == null && filePath != null && filePath.isNotEmpty) {
+      if (kIsWeb) {
+        try {
+          final res = await http.get(Uri.parse(filePath));
+          if (res.statusCode == 200) {
+            bytes = res.bodyBytes;
+          }
+        } catch (e) {
+          debugPrint('Error fetching web audio blob: $e');
+        }
+      } else {
+        try {
+          final file = File(filePath);
+          if (await file.exists()) {
+            bytes = await file.readAsBytes();
+          }
+        } catch (_) {}
       }
     }
+
+    final effectiveMime = kIsWeb ? 'audio/webm' : mimeType;
 
     if (apiKey != null && apiKey.isNotEmpty && bytes != null && bytes.isNotEmpty) {
       try {
@@ -370,13 +385,13 @@ class AIService {
               'parts': [
                 {
                   'text': 'Analysiere diese Tonaufnahme auf Deutsch. '
-                      'Erstelle: 1) Eine genaue Transkription des Gesagten, '
+                      'Erstelle: 1) Eine genaue, wortwörtliche Transkription des Gesagten in Klarschrift (ohne Metatexte), '
                       '2) Eine kurze Zusammenfassung und '
-                      '3) Eine Liste von extrahierten Aufgaben/To-Dos.',
+                      '3) Eine Liste von extrahierten Aufgaben/To-Dos falls vorhanden.',
                 },
                 {
                   'inline_data': {
-                    'mime_type': mimeType,
+                    'mime_type': effectiveMime,
                     'data': base64Audio,
                   }
                 }
@@ -396,23 +411,20 @@ class AIService {
           final text = resData['candidates']?[0]?['content']?['parts']?[0]?['text'] as String?;
           if (text != null && text.isNotEmpty) {
             return {
-              'transcript': text,
-              'summary': 'Erfolgreich mit Gemini transkribiert und analysiert.',
+              'transcript': text.trim(),
+              'summary': 'Erfolgreich mit Gemini transkribiert.',
             };
           }
         }
       } catch (e) {
-        // Fallback below
+        debugPrint('Gemini audio transcription error: $e');
       }
     }
 
     return {
-      'transcript': '🎙️ **Audio-Transkription (Simulation):**\n\n'
-          '„Hallo, das ist eine Sprachnotiz. Bitte daran denken, die Projektaufgaben bis morgen mit dem Team abzustimmen und die Unterlagen vorzubereiten.“\n\n'
-          '📋 **Erkannte Aufgaben:**\n'
-          '• Projektaufgaben mit dem Team abstimmen (Fällig: Morgen)\n'
-          '• Unterlagen vorbereiten',
-      'summary': 'Audioaufnahme erfolgreich verarbeitet. (Für Live-Cloud-Transkription Gemini API-Key in den Einstellungen eintragen).',
+      'transcript': '',
+      'summary': '',
+      'info': 'Kein Gemini API-Schlüssel hinterlegt oder keine Audiodaten empfangen.',
     };
   }
 

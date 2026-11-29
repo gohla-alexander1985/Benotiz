@@ -179,6 +179,10 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
   final List<List<DrawingStroke>> _redoStack = [];
   DrawingStroke? _currentStroke;
 
+  Note? _currentNote;
+  String _noteContent = '';
+  String? _liveSpokenText;
+
   final TransformationController _transformationController = TransformationController();
   double _currentScale = 1.0;
   bool _fingerDrawingEnabled = false; // Standardmäßig: Finger zoomen & verschieben, nur Stift zeichnet!
@@ -216,6 +220,8 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
   @override
   void initState() {
     super.initState();
+    _currentNote = widget.note;
+    _noteContent = widget.note?.content ?? '';
     _transformationController.addListener(_onZoomChanged);
     _loadInitialStrokes();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -621,12 +627,14 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
 
     if (!mounted) return;
 
-    if (widget.note != null) {
-      final updatedNote = widget.note!.copyWith(
+    if (_currentNote != null) {
+      final updatedNote = _currentNote!.copyWith(
+        content: _noteContent,
         drawingData: strokeJson,
         drawingImageBase64: base64Image,
         updatedAt: DateTime.now(),
       );
+      _currentNote = updatedNote;
       await StorageService.instance.saveOrUpdateNote(updatedNote);
       if (mounted) {
         Navigator.pushReplacement(
@@ -703,22 +711,32 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => AudioRecorderSheet(
+        onLiveTranscription: (liveText) {
+          if (mounted) {
+            setState(() {
+              _liveSpokenText = liveText;
+            });
+          }
+        },
         onTranscriptionComplete: (finalOutput) async {
-          if (widget.note != null) {
-            final existingContent = widget.note!.content;
-            final newContent = existingContent.isNotEmpty
-                ? '$existingContent\n\n$finalOutput'
+          setState(() {
+            _liveSpokenText = null;
+            _noteContent = _noteContent.isNotEmpty
+                ? '$_noteContent\n\n$finalOutput'
                 : finalOutput;
-            final updated = widget.note!.copyWith(
-              content: newContent,
+          });
+          if (_currentNote != null) {
+            final updated = _currentNote!.copyWith(
+              content: _noteContent,
               updatedAt: DateTime.now(),
             );
+            _currentNote = updated;
             await StorageService.instance.saveOrUpdateNote(updated);
           }
           if (mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
-                content: const Text('🎙️ Sprachaufzeichnung & Zusammenfassung zur Notiz hinzugefügt!'),
+                content: const Text('🎙️ Sprachaufzeichnung in Klarschrift zur Notiz hinzugefügt!'),
                 action: SnackBarAction(
                   label: 'Im Editor öffnen',
                   onPressed: () {
@@ -779,16 +797,20 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
             onPressed: () async {
               final val = textCtrl.text.trim();
               Navigator.pop(ctx);
-              if (val.isNotEmpty && widget.note != null) {
-                final existingContent = widget.note!.content;
-                final updatedContent = existingContent.isEmpty
-                    ? '[ ] $val'
-                    : '$existingContent\n[ ] $val';
-                final updatedNote = widget.note!.copyWith(
-                  content: updatedContent,
-                  updatedAt: DateTime.now(),
-                );
-                await StorageService.instance.saveOrUpdateNote(updatedNote);
+              if (val.isNotEmpty) {
+                setState(() {
+                  _noteContent = _noteContent.isEmpty
+                      ? '[ ] $val'
+                      : '$_noteContent\n[ ] $val';
+                });
+                if (_currentNote != null) {
+                  final updatedNote = _currentNote!.copyWith(
+                    content: _noteContent,
+                    updatedAt: DateTime.now(),
+                  );
+                  _currentNote = updatedNote;
+                  await StorageService.instance.saveOrUpdateNote(updatedNote);
+                }
                 if (mounted) {
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
@@ -807,7 +829,7 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
   }
 
   Future<void> _openChecklistToTasks() async {
-    String content = widget.note?.content ?? '';
+    String content = _noteContent;
     if (_strokes.isNotEmpty) {
       final img = await _renderCanvasToBase64();
       if (img.isNotEmpty) {
@@ -824,8 +846,8 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
       context: context,
       builder: (ctx) => ChecklistToTasksDialog(
         noteContent: content,
-        noteTitle: widget.title ?? widget.note?.title ?? 'Notiz',
-        noteId: widget.note?.id ?? 'canvas_note',
+        noteTitle: widget.title ?? _currentNote?.title ?? 'Notiz',
+        noteId: _currentNote?.id ?? 'canvas_note',
       ),
     );
   }
@@ -918,8 +940,8 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
   }
 
   Future<void> _exportPdf() async {
-    final title = widget.title ?? widget.note?.title ?? 'BEnotiz';
-    final content = widget.note?.content ?? '';
+    final title = widget.title ?? _currentNote?.title ?? 'BEnotiz';
+    final content = _noteContent;
 
     final exportText = '📄 $title (DIN A4 Stift-Notiz)\n\n'
         '$content\n\n'
@@ -935,12 +957,12 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
 
   void _searchInNote() {
     final searchCtrl = TextEditingController();
-    final noteContent = widget.note?.content ?? '';
-    final noteTitle = widget.title ?? widget.note?.title ?? '';
+    final noteContent = _noteContent;
+    final noteTitle = widget.title ?? _currentNote?.title ?? '';
     final fullText = '$noteTitle\n$noteContent';
     final extractedKeywords = TextAnalysisEngine.instance.extractKeywords(fullText, maxCount: 8);
     final allKeywords = <String>{
-      ...?widget.note?.tags,
+      ...?_currentNote?.tags,
       ...extractedKeywords,
     }.toList();
 
@@ -1175,7 +1197,7 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
   }
 
   Future<void> _handleAIAction(String action) async {
-    String text = widget.note?.content ?? '';
+    String text = _noteContent;
     if (_strokes.isNotEmpty) {
       final img = await _renderCanvasToBase64();
       final ocr = await AIService.instance.transcribeHandwriting(img);
@@ -1835,14 +1857,34 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
                                       children: [
                                         Text(
                                           widget.title!,
-                                          style: const TextStyle(
+                                          style: TextStyle(
                                             fontSize: 24,
                                             fontWeight: FontWeight.bold,
-                                            color: Color(0xFF0D253F),
+                                            color: isDark ? const Color(0xFFF1F5F9) : const Color(0xFF0D253F),
                                           ),
                                         ),
                                         const Divider(color: Color(0xFFE2E8F0), thickness: 1.5, height: 16),
                                       ],
+                                    ),
+                                  ),
+                                ),
+                              if (_noteContent.isNotEmpty || (_liveSpokenText != null && _liveSpokenText!.isNotEmpty))
+                                Positioned(
+                                  top: (widget.title != null && widget.title!.isNotEmpty) ? 84 : 32,
+                                  left: 44,
+                                  right: 44,
+                                  bottom: 40,
+                                  child: IgnorePointer(
+                                    child: SingleChildScrollView(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          if (_noteContent.isNotEmpty)
+                                            _buildKlarschriftContent(isDark),
+                                          if (_liveSpokenText != null && _liveSpokenText!.isNotEmpty)
+                                            _buildLiveDictationBadge(isDark),
+                                        ],
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -2060,6 +2102,116 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
             color: isActive ? const Color(0xFF1565C0) : Colors.white,
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildKlarschriftContent(bool isDark) {
+    final lines = _noteContent.split('\n');
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: lines.map((line) {
+        final trimmed = line.trim();
+        if (trimmed.isEmpty) {
+          return const SizedBox(height: 8);
+        }
+        if (trimmed.startsWith('🎙️') || trimmed.startsWith('📋') || trimmed.startsWith('##') || trimmed.startsWith('**')) {
+          return Padding(
+            padding: const EdgeInsets.only(top: 8, bottom: 4),
+            child: Text(
+              trimmed,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.bold,
+                color: isDark ? const Color(0xFF93C5FD) : const Color(0xFF1D4ED8),
+              ),
+            ),
+          );
+        } else if (trimmed.startsWith('[ ]') || trimmed.startsWith('[x]') || trimmed.startsWith('[X]')) {
+          final isChecked = !trimmed.startsWith('[ ]');
+          final itemText = trimmed.substring(3).trim();
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2.5),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  isChecked ? Icons.check_box_rounded : Icons.check_box_outline_blank_rounded,
+                  size: 16,
+                  color: isChecked ? const Color(0xFF16A34A) : (isDark ? Colors.grey : Colors.black54),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    itemText,
+                    style: TextStyle(
+                      fontSize: 14,
+                      decoration: isChecked ? TextDecoration.lineThrough : null,
+                      color: isDark ? const Color(0xFFCBD5E1) : const Color(0xFF1E293B),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        } else {
+          return Padding(
+            padding: const EdgeInsets.symmetric(vertical: 2),
+            child: Text(
+              line,
+              style: TextStyle(
+                fontSize: 14,
+                height: 1.5,
+                color: isDark ? const Color(0xFFE2E8F0) : const Color(0xFF1E293B),
+              ),
+            ),
+          );
+        }
+      }).toList(),
+    );
+  }
+
+  Widget _buildLiveDictationBadge(bool isDark) {
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: isDark ? const Color(0xFF1E3A8A).withValues(alpha: 0.4) : const Color(0xFFEFF6FF),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFF3B82F6), width: 1.5),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.mic_rounded, color: Color(0xFF2563EB), size: 18),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Live-Sprachaufnahme (Klarschrift):',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFF2563EB),
+                    letterSpacing: 0.5,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  _liveSpokenText!,
+                  style: TextStyle(
+                    fontSize: 14,
+                    height: 1.45,
+                    fontStyle: FontStyle.italic,
+                    color: isDark ? Colors.white : Colors.black87,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

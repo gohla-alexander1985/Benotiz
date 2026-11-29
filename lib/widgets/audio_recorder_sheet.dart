@@ -65,15 +65,12 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
     _transcriptController.clear();
     _summaryText = null;
 
-    final path = await AudioService.instance.startRecording();
-    if (path != null || AudioService.instance.isRecording) {
+    // 1. Live Speech Recognition (Prioritized on Web)
+    if (SpeechService.instance.isSupported) {
       setState(() {
         _isRecording = true;
-        _recordedPath = path;
       });
       _startTimer();
-
-      // Start live speech-to-text recognition
       await SpeechService.instance.startListening(
         onLiveTranscript: (text) {
           if (mounted) {
@@ -95,31 +92,51 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
         },
       );
     } else {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Mikrofon-Zugriff konnte nicht gestartet werden.')),
-        );
-        Navigator.pop(context);
+      // 2. Audio file recorder (Native platforms without Web Speech API)
+      try {
+        final path = await AudioService.instance.startRecording();
+        if (path != null || AudioService.instance.isRecording) {
+          setState(() {
+            _isRecording = true;
+            _recordedPath = path;
+          });
+          _startTimer();
+        } else {
+          setState(() {
+            _isRecording = false;
+          });
+        }
+      } catch (e) {
+        debugPrint('Audio recording start error: $e');
+        setState(() {
+          _isRecording = false;
+        });
       }
     }
   }
 
   Future<void> _stopRecording() async {
     _timer?.cancel();
-    final path = await AudioService.instance.stopRecording();
-    final speechText = await SpeechService.instance.stopListening();
+    String speechText = '';
+
+    if (SpeechService.instance.isListening) {
+      speechText = await SpeechService.instance.stopListening();
+    }
+    if (AudioService.instance.isRecording) {
+      final path = await AudioService.instance.stopRecording();
+      _recordedPath = path;
+    }
 
     setState(() {
       _isRecording = false;
-      _recordedPath = path;
       if (speechText.isNotEmpty) {
         _liveTranscript = speechText;
         _transcriptController.text = speechText;
       }
     });
 
-    // If speech was silent or speech recognition didn't yield text, run AI analysis
-    if (_transcriptController.text.trim().isEmpty) {
+    // If speech was silent or speech recognition didn't yield text, but we have audio, run AI analysis
+    if (_transcriptController.text.trim().isEmpty && _recordedPath != null) {
       await _analyzeAudioWithAI();
     }
   }

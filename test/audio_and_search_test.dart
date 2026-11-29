@@ -112,5 +112,35 @@ void main() {
       expect(find.text('Aufzeichnung zusammenfassen (KI)'), findsOneWidget);
       expect(find.text('Transkript einfügen'), findsOneWidget);
     });
+
+    testWidgets('Entering text and tapping Transkript einfügen calls callback with Klarschrift format', (tester) async {
+      String result = '';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AudioRecorderSheet(
+              onTranscriptionComplete: (text) {
+                result = text;
+              },
+            ),
+          ),
+        ),
+      );
+
+      await tester.pump();
+
+      // Enter text into transkribierter text field
+      final textFieldFinder = find.byType(TextField);
+      expect(textFieldFinder, findsOneWidget);
+      await tester.enterText(textFieldFinder, 'Das ist eine Testaufnahme für Klarschrift.');
+      await tester.pump();
+
+      // Tap 'Transkript einfügen'
+      await tester.tap(find.text('Transkript einfügen'));
+      await tester.pump();
+
+      expect(result, contains('🎙️ **Sprachaufzeichnung (Klarschrift):**'));
+      expect(result, contains('Das ist eine Testaufnahme für Klarschrift.'));
+    });
   });
 }
