@@ -1,5 +1,75 @@
 import 'dart:convert';
 
+class NoteAudioRecording {
+  final String id;
+  final String title;
+  final DateTime createdAt;
+  final int durationSeconds;
+  final String transcript; // Klarschrift der Tonaufnahme
+  final String? summary; // Inhaltliche Kurzzusammenfassung in Stichpunkten
+  final String? audioPath; // Dateipfad (Native) oder Blob-Referenz
+
+  NoteAudioRecording({
+    required this.id,
+    required this.title,
+    required this.createdAt,
+    this.durationSeconds = 0,
+    required this.transcript,
+    this.summary,
+    this.audioPath,
+  });
+
+  String get formattedDuration {
+    final min = (durationSeconds ~/ 60).toString().padLeft(2, '0');
+    final sec = (durationSeconds % 60).toString().padLeft(2, '0');
+    return '$min:$sec';
+  }
+
+  NoteAudioRecording copyWith({
+    String? id,
+    String? title,
+    DateTime? createdAt,
+    int? durationSeconds,
+    String? transcript,
+    String? summary,
+    String? audioPath,
+  }) {
+    return NoteAudioRecording(
+      id: id ?? this.id,
+      title: title ?? this.title,
+      createdAt: createdAt ?? this.createdAt,
+      durationSeconds: durationSeconds ?? this.durationSeconds,
+      transcript: transcript ?? this.transcript,
+      summary: summary ?? this.summary,
+      audioPath: audioPath ?? this.audioPath,
+    );
+  }
+
+  Map<String, dynamic> toMap() {
+    return {
+      'id': id,
+      'title': title,
+      'createdAt': createdAt.toIso8601String(),
+      'durationSeconds': durationSeconds,
+      'transcript': transcript,
+      'summary': summary,
+      'audioPath': audioPath,
+    };
+  }
+
+  factory NoteAudioRecording.fromMap(Map<String, dynamic> map) {
+    return NoteAudioRecording(
+      id: map['id'] as String? ?? DateTime.now().millisecondsSinceEpoch.toString(),
+      title: map['title'] as String? ?? 'Tonaufnahme',
+      createdAt: DateTime.tryParse(map['createdAt'] as String? ?? '') ?? DateTime.now(),
+      durationSeconds: (map['durationSeconds'] as num?)?.toInt() ?? 0,
+      transcript: map['transcript'] as String? ?? '',
+      summary: map['summary'] as String?,
+      audioPath: map['audioPath'] as String?,
+    );
+  }
+}
+
 class Note {
   final String id;
   final String title;
@@ -17,6 +87,7 @@ class Note {
   final String? drawingImageBase64; // PNG image preview for fast rendering
   final String paperType; // 'blank', 'grid', 'lined', 'dots', 'cornell', 'meeting', 'planner', 'custom'
   final String? templateImageBase64; // Uploaded custom template image
+  final List<NoteAudioRecording> audioRecordings; // Gespeicherte Tonaufnahmen & Klarschrift
 
   Note({
     required this.id,
@@ -35,6 +106,7 @@ class Note {
     this.drawingImageBase64,
     this.paperType = 'blank',
     this.templateImageBase64,
+    this.audioRecordings = const [],
   });
 
   Note copyWith({
@@ -55,6 +127,7 @@ class Note {
     bool clearDrawing = false,
     String? paperType,
     String? templateImageBase64,
+    List<NoteAudioRecording>? audioRecordings,
   }) {
     return Note(
       id: id ?? this.id,
@@ -73,6 +146,7 @@ class Note {
       drawingImageBase64: clearDrawing ? null : (drawingImageBase64 ?? this.drawingImageBase64),
       paperType: paperType ?? this.paperType,
       templateImageBase64: templateImageBase64 ?? this.templateImageBase64,
+      audioRecordings: audioRecordings ?? this.audioRecordings,
     );
   }
 
@@ -94,6 +168,7 @@ class Note {
       'drawingImageBase64': drawingImageBase64,
       'paperType': paperType,
       'templateImageBase64': templateImageBase64,
+      'audioRecordings': audioRecordings.map((r) => r.toMap()).toList(),
     };
   }
 
@@ -115,6 +190,10 @@ class Note {
       drawingImageBase64: map['drawingImageBase64'] as String?,
       paperType: map['paperType'] as String? ?? 'blank',
       templateImageBase64: map['templateImageBase64'] as String?,
+      audioRecordings: (map['audioRecordings'] as List? ?? [])
+          .whereType<Map<String, dynamic>>()
+          .map((item) => NoteAudioRecording.fromMap(item))
+          .toList(),
     );
   }
 

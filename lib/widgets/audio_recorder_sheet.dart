@@ -1,18 +1,28 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+import 'package:uuid/uuid.dart';
+import '../models/note.dart';
 import '../services/ai_service.dart';
 import '../services/audio_service.dart';
 import '../services/speech_service.dart';
-import '../services/task_service.dart';
+import '../services/text_analysis_engine.dart';
+import 'summary_tasks_dialog.dart';
 
 class AudioRecorderSheet extends StatefulWidget {
   final Function(String transcription) onTranscriptionComplete;
   final Function(String liveText)? onLiveTranscription;
+  final Function(NoteAudioRecording recording, String formattedOutput)? onRecordingSaved;
+  final String? noteId;
+  final String? noteTitle;
 
   const AudioRecorderSheet({
     super.key,
     required this.onTranscriptionComplete,
     this.onLiveTranscription,
+    this.onRecordingSaved,
+    this.noteId,
+    this.noteTitle,
   });
 
   @override
@@ -23,16 +33,18 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
   bool _isRecording = false;
   bool _isAnalyzing = false;
   bool _isSummarizing = false;
+  bool _wasSaved = false;
+  bool _wasDiscarded = false;
   String? _recordedPath;
   int _recordDurationSeconds = 0;
   Timer? _timer;
 
-  // Live and final transcript in plain text
+  // Live and final transcript in plain text (Klarschrift)
   String _liveTranscript = '';
   final TextEditingController _transcriptController = TextEditingController();
 
-  // Summary
-  String? _summaryText;
+  // Structured content summary (Stichpunkte + editable task suggestions)
+  ContentSummaryResult? _summaryResult;
 
   @override
   void initState() {
@@ -43,6 +55,19 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
   @override
   void dispose() {
     _timer?.cancel();
+    // Auto-save recording & Klarschrift if the sheet is dismissed without explicit discard
+    if (!_wasSaved && !_wasDiscarded) {
+      final transcript = _transcriptController.text.trim().isNotEmpty
+          ? _transcriptController.text.trim()
+          : _liveTranscript.trim();
+      if (transcript.isNotEmpty || (_recordedPath != null && _recordedPath!.isNotEmpty)) {
+        _emitSavedPayload(
+          includeTranscript: true,
+          includeSummary: _summaryResult != null,
+          transcriptOverride: transcript,
+        );
+      }
+    }
     SpeechService.instance.cancel();
     _transcriptController.dispose();
     super.dispose();
@@ -63,7 +88,9 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
   Future<void> _startRecording() async {
     _liveTranscript = '';
     _transcriptController.clear();
-    _summaryText = null;
+    _summaryResult = null;
+    _wasSaved = false;
+    _wasDiscarded = false;
 
     // 1. Live Speech Recognition (Prioritized on Web)
     if (SpeechService.instance.isSupported) {
@@ -144,6 +171,7 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
   Future<void> _analyzeAudioWithAI() async {
     setState(() => _isAnalyzing = true);
     final result = await AIService.instance.analyzeAudio(filePath: _recordedPath);
+    if (!mounted) return;
     setState(() => _isAnalyzing = false);
 
     final transcript = result['transcript'] as String? ?? '';
@@ -156,27 +184,52 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
 
   Future<void> _summarizeTranscript() async {
     final text = _transcriptController.text.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Bitte zuerst sprechen oder Klarschrift eingeben.')),
+      );
+      return;
+    }
 
     setState(() => _isSummarizing = true);
-    final summary = await AIService.instance.summarizeText(text);
-
-    // Auto-extract tasks
-    final extractedTasks = await AIService.instance.extractTasksFromText('Sprachaufzeichnung', text);
-    if (extractedTasks.isNotEmpty) {
-      await TaskService.instance.addTasks(extractedTasks);
-    }
+    final result = await AIService.instance.summarizeAndSuggestTasks(
+      text,
+      noteTitle: widget.noteTitle ?? 'Sprachaufzeichnung',
+    );
 
     if (mounted) {
       setState(() {
-        _summaryText = summary;
+        _summaryResult = result;
         _isSummarizing = false;
       });
     }
   }
 
-  void _finishAndInsert({required bool includeTranscript, required bool includeSummary}) {
-    final transcript = _transcriptController.text.trim();
+  NoteAudioRecording _buildRecordingObject(String transcript) {
+    final now = DateTime.now();
+    String timeLabel;
+    try {
+      timeLabel = DateFormat('dd.MM.yyyy, HH:mm').format(now);
+    } catch (_) {
+      timeLabel = '${now.day}.${now.month}.${now.year} ${now.hour}:${now.minute.toString().padLeft(2, '0')}';
+    }
+    return NoteAudioRecording(
+      id: const Uuid().v4(),
+      title: 'Tonaufnahme ($timeLabel)',
+      createdAt: now,
+      durationSeconds: _recordDurationSeconds,
+      transcript: transcript,
+      summary: _summaryResult?.formattedMarkdown,
+      audioPath: _recordedPath,
+    );
+  }
+
+  void _emitSavedPayload({
+    required bool includeTranscript,
+    required bool includeSummary,
+    String? transcriptOverride,
+  }) {
+    final transcript = (transcriptOverride ?? _transcriptController.text).trim();
     final buffer = StringBuffer();
 
     if (includeTranscript && transcript.isNotEmpty) {
@@ -184,17 +237,33 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
       buffer.writeln(transcript);
     }
 
-    if (includeSummary && _summaryText != null && _summaryText!.isNotEmpty) {
+    if (includeSummary && _summaryResult != null && _summaryResult!.bulletPoints.isNotEmpty) {
       if (buffer.isNotEmpty) buffer.writeln();
-      buffer.writeln('📋 **Zusammenfassung:**');
-      buffer.writeln(_summaryText);
+      buffer.writeln('📋 **Zusammenfassung (Stichpunkte):**');
+      for (final bp in _summaryResult!.bulletPoints) {
+        buffer.writeln('• $bp');
+      }
     }
 
     final finalOutput = buffer.toString().trim();
-    if (finalOutput.isNotEmpty) {
-      widget.onTranscriptionComplete(finalOutput);
-    }
+    final hasAudio = _recordedPath != null && _recordedPath!.isNotEmpty;
 
+    if (finalOutput.isNotEmpty || hasAudio) {
+      _wasSaved = true;
+      final recording = _buildRecordingObject(transcript);
+      if (widget.onRecordingSaved != null) {
+        widget.onRecordingSaved!(recording, finalOutput);
+      } else if (finalOutput.isNotEmpty) {
+        widget.onTranscriptionComplete(finalOutput);
+      }
+    }
+  }
+
+  void _finishAndInsert({required bool includeTranscript, required bool includeSummary}) {
+    _emitSavedPayload(
+      includeTranscript: includeTranscript,
+      includeSummary: includeSummary,
+    );
     Navigator.pop(context);
   }
 
@@ -210,9 +279,14 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
     final isDark = theme.brightness == Brightness.dark;
 
     return Container(
-      padding: const EdgeInsets.all(20.0),
+      padding: EdgeInsets.fromLTRB(
+        20,
+        20,
+        20,
+        20 + MediaQuery.of(context).viewInsets.bottom,
+      ),
       constraints: BoxConstraints(
-        maxHeight: MediaQuery.of(context).size.height * 0.85,
+        maxHeight: MediaQuery.of(context).size.height * 0.9,
       ),
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF131D38) : Colors.white,
@@ -257,21 +331,21 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
                 ),
               ],
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 8),
 
             // Duration Timer
             Center(
               child: Text(
                 _formatDuration(_recordDurationSeconds),
                 style: TextStyle(
-                  fontSize: 32,
+                  fontSize: 30,
                   fontWeight: FontWeight.bold,
                   fontFamily: 'monospace',
                   color: _isRecording ? Colors.red.shade600 : theme.colorScheme.primary,
                 ),
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 14),
 
             // LIVE TEXT SECTION (Klarschrift)
             Text(
@@ -311,7 +385,7 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
                       maxLines: 4,
                       decoration: const InputDecoration(
                         border: InputBorder.none,
-                        hintText: 'Transkribierter Text...',
+                        hintText: 'Transkribierter Text (Klarschrift)...',
                         isDense: true,
                         contentPadding: EdgeInsets.zero,
                       ),
@@ -320,31 +394,17 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
             ),
             const SizedBox(height: 16),
 
-            // SUMMARY SECTION (If generated)
-            if (_summaryText != null) ...[
-              Text(
-                'ZUSAMMENFASSUNG & SCHLAGWÖRTER:',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.bold,
-                  letterSpacing: 1.0,
-                  color: isDark ? const Color(0xFF90CAF9) : const Color(0xFF1565C0),
-                ),
-              ),
-              const SizedBox(height: 6),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: isDark ? const Color(0xFF10284A) : const Color(0xFFE3F2FD),
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: const Color(0xFF1565C0).withValues(alpha: 0.3)),
-                ),
-                child: Text(
-                  _summaryText!,
-                  style: const TextStyle(fontSize: 13, height: 1.4),
-                ),
+            // CONTENT BULLET SUMMARY & EDITABLE TASK SUGGESTIONS (If generated)
+            if (_summaryResult != null) ...[
+              SummaryTasksPanel(
+                summaryResult: _summaryResult!,
+                noteId: widget.noteId,
+                noteTitle: widget.noteTitle ?? 'Sprachaufzeichnung',
+                compact: true,
               ),
               const SizedBox(height: 16),
+              const Divider(),
+              const SizedBox(height: 10),
             ],
 
             // CONTROLS & ACTIONS
@@ -358,6 +418,7 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                     ),
                     onPressed: () async {
+                      _wasDiscarded = true;
                       _timer?.cancel();
                       await AudioService.instance.cancelRecording();
                       SpeechService.instance.cancel();
@@ -382,7 +443,7 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
               ),
             ] else ...[
               // Finished Recording Actions
-              if (_summaryText == null) ...[
+              if (_summaryResult == null) ...[
                 ElevatedButton.icon(
                   style: ElevatedButton.styleFrom(
                     backgroundColor: const Color(0xFF1565C0),
@@ -405,6 +466,7 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
                     Expanded(
                       child: OutlinedButton.icon(
                         style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 12),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         ),
                         onPressed: () => _finishAndInsert(includeTranscript: true, includeSummary: false),
@@ -422,21 +484,31 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
                         _startRecording();
                       },
                     ),
+                    IconButton(
+                      icon: Icon(Icons.delete_outline_rounded, color: Colors.red.shade400),
+                      tooltip: 'Verwerfen',
+                      onPressed: () async {
+                        _wasDiscarded = true;
+                        await AudioService.instance.cancelRecording();
+                        SpeechService.instance.cancel();
+                        if (context.mounted) Navigator.pop(context);
+                      },
+                    ),
                   ],
                 ),
               ] else ...[
-                // Summary ready: Choice buttons
+                // Summary ready: Choice buttons to save into note
                 ElevatedButton.icon(
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF2E7D32),
+                    backgroundColor: const Color(0xFF1565C0),
                     foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(vertical: 13),
                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                   ),
                   onPressed: () => _finishAndInsert(includeTranscript: true, includeSummary: true),
-                  icon: const Icon(Icons.done_all_rounded),
+                  icon: const Icon(Icons.save_rounded),
                   label: const Text(
-                    'Transkript & Zusammenfassung einfügen',
+                    'Klarschrift & Zusammenfassung speichern',
                     style: TextStyle(fontWeight: FontWeight.bold),
                   ),
                 ),
@@ -459,7 +531,7 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         ),
                         onPressed: () => _finishAndInsert(includeTranscript: true, includeSummary: false),
-                        child: const Text('Nur Transkript'),
+                        child: const Text('Nur Klarschrift'),
                       ),
                     ),
                   ],

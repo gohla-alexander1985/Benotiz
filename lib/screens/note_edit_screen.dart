@@ -8,7 +8,6 @@ import '../models/note.dart';
 import '../models/note_template.dart';
 import '../services/ai_service.dart';
 import '../services/storage_service.dart';
-import '../services/task_service.dart';
 import '../widgets/a4_paper_sheet.dart';
 import '../widgets/audio_recorder_sheet.dart';
 import '../widgets/be_notiz_logo.dart';
@@ -18,6 +17,7 @@ import '../widgets/math_ai_dialog.dart';
 import '../widgets/share_dialog.dart';
 import '../widgets/stylus_canvas_screen.dart';
 import '../widgets/search_highlight_controller.dart';
+import '../widgets/summary_tasks_dialog.dart';
 import '../widgets/template_picker_dialog.dart';
 import '../services/text_analysis_engine.dart';
 
@@ -157,6 +157,7 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
     if (title.isEmpty &&
         content.isEmpty &&
         _currentNote.drawingData == null &&
+        _currentNote.audioRecordings.isEmpty &&
         _embeddedImages.isEmpty &&
         widget.note == null) {
       return;
@@ -168,13 +169,19 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
       updatedAt: DateTime.now(),
       paperType: _currentNote.paperType,
       templateImageBase64: _currentNote.templateImageBase64,
+      audioRecordings: _currentNote.audioRecordings,
     );
+    _currentNote = updated;
 
     await StorageService.instance.saveOrUpdateNote(updated);
   }
 
-  void _openStylusCanvas() {
-    Navigator.push(
+  Future<void> _openStylusCanvas() async {
+    // Save current text state before entering canvas so nothing is out of sync
+    await _saveNote();
+    if (!mounted) return;
+
+    await Navigator.push<Note?>(
       context,
       MaterialPageRoute(
         builder: (ctx) => StylusCanvasScreen(
@@ -184,19 +191,55 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
               : _currentNote.title,
           initialDrawingData: _currentNote.drawingData,
           paperType: _currentNote.paperType,
-          onSave: (strokeJson, imageBase64) {
-            setState(() {
-              _currentNote = _currentNote.copyWith(
-                drawingData: strokeJson,
-                drawingImageBase64: imageBase64,
-              );
-              _hasChanges = true;
-            });
-            StorageService.instance.saveOrUpdateNote(_currentNote);
+          onNoteUpdated: (updated) {
+            if (mounted) {
+              setState(() {
+                _currentNote = updated;
+                if (_contentController.text != updated.content) {
+                  _contentController.text = updated.content;
+                }
+                _hasChanges = true;
+              });
+            }
+          },
+          onSave: (strokeJson, imageBase64) async {
+            final allNotes = await StorageService.instance.loadNotes();
+            final latest = allNotes.firstWhere(
+              (n) => n.id == _currentNote.id,
+              orElse: () => _currentNote,
+            );
+            final merged = latest.copyWith(
+              drawingData: strokeJson.isNotEmpty ? strokeJson : latest.drawingData,
+              drawingImageBase64: imageBase64.isNotEmpty ? imageBase64 : latest.drawingImageBase64,
+              updatedAt: DateTime.now(),
+            );
+            await StorageService.instance.saveOrUpdateNote(merged);
+            if (mounted) {
+              setState(() {
+                _currentNote = merged;
+                if (_contentController.text != merged.content) {
+                  _contentController.text = merged.content;
+                }
+                _hasChanges = true;
+              });
+            }
           },
         ),
       ),
     );
+
+    // Reload latest note from storage when returning from StylusCanvasScreen
+    final notes = await StorageService.instance.loadNotes();
+    final reloaded = notes.where((n) => n.id == _currentNote.id);
+    if (reloaded.isNotEmpty && mounted) {
+      final latest = reloaded.first;
+      setState(() {
+        _currentNote = latest;
+        if (_contentController.text != latest.content) {
+          _contentController.text = latest.content;
+        }
+      });
+    }
   }
 
   void _deleteDrawing() {
@@ -256,22 +299,104 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => AudioRecorderSheet(
+        noteId: _currentNote.id,
+        noteTitle: _titleController.text.trim().isNotEmpty
+            ? _titleController.text.trim()
+            : _currentNote.title,
         onLiveTranscription: (liveText) {
+          if (mounted) {
+            setState(() {
+              _contentController.text =
+                  startText.isNotEmpty ? '$startText\n\n$liveText' : liveText;
+              _hasChanges = true;
+            });
+          }
+        },
+        onRecordingSaved: (recording, finalOutput) async {
+          if (!mounted) return;
           setState(() {
-            _contentController.text =
-                startText.isNotEmpty ? '$startText\n\n$liveText' : liveText;
+            _currentNote = _currentNote.copyWith(
+              audioRecordings: [..._currentNote.audioRecordings, recording],
+            );
+            if (finalOutput.isNotEmpty) {
+              _contentController.text =
+                  startText.isNotEmpty ? '$startText\n\n$finalOutput' : finalOutput;
+            }
             _hasChanges = true;
           });
+          // Immediately persist recording & Klarschrift so nothing is ever lost
+          await _saveNote();
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('🎙️ Tonaufnahme & Klarschrift wurden in der Notiz gespeichert!'),
+                duration: Duration(seconds: 3),
+              ),
+            );
+          }
         },
-        onTranscriptionComplete: (finalOutput) {
+        onTranscriptionComplete: (finalOutput) async {
+          if (!mounted) return;
           setState(() {
             _contentController.text =
                 startText.isNotEmpty ? '$startText\n\n$finalOutput' : finalOutput;
             _hasChanges = true;
           });
+          await _saveNote();
         },
       ),
     );
+  }
+
+  Future<void> _summarizeAudioRecording(NoteAudioRecording recording) async {
+    final text = recording.transcript.trim();
+    if (text.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Diese Tonaufnahme enthält noch keinen Klarschrift-Text.')),
+      );
+      return;
+    }
+
+    setState(() => _isAIBusy = true);
+    final noteTitle = _titleController.text.trim().isNotEmpty
+        ? _titleController.text.trim()
+        : recording.title;
+    final result = await AIService.instance.summarizeAndSuggestTasks(
+      text,
+      noteTitle: noteTitle,
+    );
+    if (!mounted) return;
+    setState(() => _isAIBusy = false);
+
+    showDialog(
+      context: context,
+      builder: (ctx) => SummaryTasksDialog(
+        title: 'Zusammenfassung: ${recording.title}',
+        summaryResult: result,
+        noteId: _currentNote.id,
+        noteTitle: noteTitle,
+        onInsertSummary: (formattedSummary) async {
+          setState(() {
+            final existing = _contentController.text.trim();
+            _contentController.text = existing.isNotEmpty
+                ? '$existing\n\n$formattedSummary'
+                : formattedSummary;
+            _hasChanges = true;
+          });
+          await _saveNote();
+        },
+      ),
+    );
+  }
+
+  Future<void> _deleteAudioRecording(String recordingId) async {
+    setState(() {
+      _currentNote = _currentNote.copyWith(
+        audioRecordings: _currentNote.audioRecordings.where((r) => r.id != recordingId).toList(),
+      );
+      _hasChanges = true;
+    });
+    await _saveNote();
   }
 
   void _insertChecklist() {
@@ -474,10 +599,10 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
                 ListTile(
                   leading: const CircleAvatar(
                     backgroundColor: Color(0xFFE8F5E9),
-                    child: Icon(Icons.analytics_rounded, color: Color(0xFF2E7D32)),
+                    child: Icon(Icons.summarize_rounded, color: Color(0xFF2E7D32)),
                   ),
-                  title: const Text('Text analysieren & zusammenfassen', style: TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: const Text('Kernaussagen, Schlagwörter, Aufgaben & Lesbarkeitsindex'),
+                  title: const Text('Kurzzusammenfassung & Aufgabenvorschläge', style: TextStyle(fontWeight: FontWeight.w600)),
+                  subtitle: const Text('Inhaltliche Stichpunkte + bearbeitbare Aufgaben zum Übernehmen & Verteilen'),
                   onTap: () {
                     Navigator.pop(ctx);
                     _handleAIAction('summarize');
@@ -500,8 +625,8 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
                     backgroundColor: Color(0xFFEDE7F6),
                     child: Icon(Icons.checklist_rtl_rounded, color: Color(0xFF512DA8)),
                   ),
-                  title: const Text('Aufgaben automatisch extrahieren', style: TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: const Text('To-Dos erkennen und direkt in Aufgabenliste übertragen'),
+                  title: const Text('Aufgaben automatisch vorschlagen', style: TextStyle(fontWeight: FontWeight.w600)),
+                  subtitle: const Text('Vorschläge bearbeiten, ergänzen, löschen, übernehmen & verteilen'),
                   onTap: () {
                     Navigator.pop(ctx);
                     _handleAIAction('extract_tasks');
@@ -538,30 +663,35 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
 
     setState(() => _isAIBusy = true);
 
-    if (action == 'summarize') {
-      final summary = await AIService.instance.summarizeText(text);
-      if (mounted) {
-        setState(() => _isAIBusy = false);
-        _showAIResultDialog('Textanalyse & Zusammenfassung', summary, onAppend: () {
-          setState(() {
-            _contentController.text = '${_contentController.text}\n\n$summary';
-            _hasChanges = true;
-          });
-        });
-      }
-    } else if (action == 'extract_tasks') {
-      final tasks = await AIService.instance.extractTasksFromText(
-        _titleController.text.trim().isNotEmpty ? _titleController.text.trim() : 'Notiz',
+    if (action == 'summarize' || action == 'extract_tasks') {
+      final noteTitle = _titleController.text.trim().isNotEmpty
+          ? _titleController.text.trim()
+          : 'Notiz';
+      final result = await AIService.instance.summarizeAndSuggestTasks(
         text,
-        noteId: _currentNote.id,
+        noteTitle: noteTitle,
       );
-      await TaskService.instance.addTasks(tasks);
       if (mounted) {
         setState(() => _isAIBusy = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('✨ ${tasks.length} Aufgabe(n) erkannt und zur Aufgabenliste hinzugefügt!'),
-            duration: const Duration(seconds: 4),
+        showDialog(
+          context: context,
+          builder: (ctx) => SummaryTasksDialog(
+            title: action == 'extract_tasks'
+                ? 'Aufgabenvorschläge & Zusammenfassung'
+                : 'Kurzzusammenfassung & Aufgaben',
+            summaryResult: result,
+            noteId: _currentNote.id,
+            noteTitle: noteTitle,
+            onInsertSummary: (formattedSummary) async {
+              setState(() {
+                final existing = _contentController.text.trim();
+                _contentController.text = existing.isNotEmpty
+                    ? '$existing\n\n$formattedSummary'
+                    : formattedSummary;
+                _hasChanges = true;
+              });
+              await _saveNote();
+            },
           ),
         );
       }
@@ -1288,6 +1418,113 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
                               maxLines: null,
                               keyboardType: TextInputType.multiline,
                             ),
+
+                            // Saved Audio Recordings & Klarschrift cards (strictly separated, no overlap)
+                            if (_currentNote.audioRecordings.isNotEmpty) ...[
+                              const SizedBox(height: 18),
+                              Container(
+                                padding: const EdgeInsets.all(14),
+                                decoration: BoxDecoration(
+                                  color: isDark
+                                      ? const Color(0xFF0F2140)
+                                      : const Color(0xFFF0F7FF),
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(
+                                    color: isDark
+                                        ? const Color(0xFF1E3A66)
+                                        : const Color(0xFFBBDEFB),
+                                  ),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        const Icon(Icons.mic_rounded, size: 18, color: Color(0xFF1565C0)),
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          'Gespeicherte Tonaufnahmen (${_currentNote.audioRecordings.length})',
+                                          style: TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            fontSize: 13.5,
+                                            color: isDark ? const Color(0xFF90CAF9) : const Color(0xFF0D47A1),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 10),
+                                    ..._currentNote.audioRecordings.map((rec) {
+                                      return Container(
+                                        margin: const EdgeInsets.only(bottom: 8),
+                                        padding: const EdgeInsets.all(10),
+                                        decoration: BoxDecoration(
+                                          color: isDark ? const Color(0xFF182647) : Colors.white,
+                                          borderRadius: BorderRadius.circular(10),
+                                          border: Border.all(
+                                            color: isDark ? const Color(0xFF283B63) : const Color(0xFFE2E8F0),
+                                          ),
+                                        ),
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Row(
+                                              children: [
+                                                const Icon(Icons.graphic_eq_rounded, size: 16, color: Colors.redAccent),
+                                                const SizedBox(width: 6),
+                                                Expanded(
+                                                  child: Text(
+                                                    '${rec.title} • ${rec.formattedDuration}',
+                                                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                                                    overflow: TextOverflow.ellipsis,
+                                                  ),
+                                                ),
+                                                if (!isReadOnly)
+                                                  IconButton(
+                                                    icon: Icon(Icons.delete_outline_rounded, size: 17, color: Colors.red.shade400),
+                                                    tooltip: 'Aufnahme-Eintrag entfernen',
+                                                    visualDensity: VisualDensity.compact,
+                                                    padding: EdgeInsets.zero,
+                                                    constraints: const BoxConstraints(),
+                                                    onPressed: () => _deleteAudioRecording(rec.id),
+                                                  ),
+                                              ],
+                                            ),
+                                            if (rec.transcript.isNotEmpty) ...[
+                                              const SizedBox(height: 6),
+                                              Text(
+                                                rec.transcript,
+                                                style: TextStyle(
+                                                  fontSize: 13,
+                                                  height: 1.4,
+                                                  color: isDark ? const Color(0xFFE2E8F0) : const Color(0xFF334155),
+                                                ),
+                                              ),
+                                              const SizedBox(height: 8),
+                                              Align(
+                                                alignment: Alignment.centerLeft,
+                                                child: OutlinedButton.icon(
+                                                  style: OutlinedButton.styleFrom(
+                                                    visualDensity: VisualDensity.compact,
+                                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                                  ),
+                                                  icon: const Icon(Icons.auto_awesome_rounded, size: 15),
+                                                  label: const Text(
+                                                    'Zusammenfassen & Aufgaben vorschlagen',
+                                                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
+                                                  ),
+                                                  onPressed: () => _summarizeAudioRecording(rec),
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      );
+                                    }),
+                                  ],
+                                ),
+                              ),
+                            ],
 
                             // Embedded Images preview
                             if (_embeddedImages.isNotEmpty) ...[

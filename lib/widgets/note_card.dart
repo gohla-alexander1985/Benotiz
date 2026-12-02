@@ -70,6 +70,21 @@ class NoteCard extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
+                  if (note.audioRecordings.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 4.0),
+                      child: Tooltip(
+                        message: 'Enthält ${note.audioRecordings.length} Tonaufnahme(n) mit Klarschrift',
+                        child: Container(
+                          padding: const EdgeInsets.all(4),
+                          decoration: BoxDecoration(
+                            color: Colors.red.withAlpha(28),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(Icons.mic_rounded, size: 15, color: Colors.redAccent),
+                        ),
+                      ),
+                    ),
                   if (note.drawingImageBase64 != null)
                     Padding(
                       padding: const EdgeInsets.only(left: 4.0),

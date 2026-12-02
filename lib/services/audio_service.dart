@@ -35,9 +35,18 @@ class AudioService {
 
       String filePath = '';
       if (!kIsWeb) {
-        final dir = await getTemporaryDirectory();
+        Directory baseDir;
+        try {
+          baseDir = await getApplicationDocumentsDirectory();
+        } catch (_) {
+          baseDir = await getTemporaryDirectory();
+        }
+        final audioDir = Directory('${baseDir.path}/benotiz_audio');
+        if (!await audioDir.exists()) {
+          await audioDir.create(recursive: true);
+        }
         final id = const Uuid().v4().substring(0, 8);
-        filePath = '${dir.path}/note_audio_$id.m4a';
+        filePath = '${audioDir.path}/note_audio_$id.m4a';
       }
 
       const config = RecordConfig(

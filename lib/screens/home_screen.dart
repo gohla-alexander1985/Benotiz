@@ -195,10 +195,19 @@ class _HomeScreenState extends State<HomeScreen> {
                 title: newNote.title,
                 paperType: newNote.paperType,
                 initialDrawingData: newNote.drawingData,
+                onNoteUpdated: (updated) {
+                  newNote = updated;
+                },
                 onSave: (strokeData, imageBase64) async {
-                  newNote = newNote.copyWith(
-                    drawingData: strokeData,
-                    drawingImageBase64: imageBase64,
+                  // Load latest persisted version so Klarschrift & audio recordings are never overwritten
+                  final allNotes = await StorageService.instance.loadNotes();
+                  final latest = allNotes.firstWhere(
+                    (n) => n.id == newNote.id,
+                    orElse: () => newNote,
+                  );
+                  newNote = latest.copyWith(
+                    drawingData: strokeData.isNotEmpty ? strokeData : latest.drawingData,
+                    drawingImageBase64: imageBase64.isNotEmpty ? imageBase64 : latest.drawingImageBase64,
                     updatedAt: DateTime.now(),
                   );
                   await StorageService.instance.saveOrUpdateNote(newNote);

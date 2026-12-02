@@ -26,28 +26,96 @@ class AIService {
     await prefs.setString(_apiKeyPrefs, key.trim());
   }
 
-  /// Analyzes and summarizes text using Gemini or smart local analysis engine
-  Future<String> summarizeText(String text) async {
-    if (text.trim().isEmpty) return 'Kein Text zum Analysieren vorhanden.';
+  /// Creates a structured content-focused bullet-point summary and actionable task suggestions.
+  /// Works for both written notes and audio transcripts (Klarschrift).
+  Future<ContentSummaryResult> summarizeAndSuggestTasks(
+    String text, {
+    String? noteTitle,
+  }) async {
+    final trimmed = text.trim();
+    if (trimmed.isEmpty) {
+      return const ContentSummaryResult(
+        bulletPoints: [],
+        keywords: [],
+        suggestedTasks: [],
+      );
+    }
 
     final apiKey = await getApiKey();
     if (apiKey != null && apiKey.isNotEmpty) {
       try {
-        final prompt = 'Bitte führe eine gründliche deutsche Textanalyse und Zusammenfassung für folgenden Notiztext durch. '
-            'Gliedere deine Antwort übersichtlich in:\n'
-            '1) 📌 Kernaussagen (Executive Summary)\n'
-            '2) 🏷️ Wichtigste Schlagwörter / Themen\n'
-            '3) ⚡ Handlungsfelder & erkannte Aufgaben\n'
-            '4) 📊 Stil- und Lesbarkeits-Einschätzung\n\n'
-            'Text:\n$text';
-        return await _callGeminiText(apiKey, prompt);
+        final prompt = 'Analysiere den folgenden deutschen Text (Notiz oder Tonaufnahme-Klarschrift). '
+            'Erstelle KEINE statistische Auswertung (keine Wortanzahl, keine Zeichenzahl, keinen Lesbarkeitsindex). '
+            'Gib stattdessen NUR ein valides JSON-Objekt mit genau dieser Struktur zurück:\n'
+            '{\n'
+            '  "bullets": ["Prägnanter inhaltlicher Stichpunkt 1", "Inhaltlicher Stichpunkt 2"],\n'
+            '  "keywords": ["Thema1", "Thema2"],\n'
+            '  "tasks": [\n'
+            '    {"title": "Konkrete umsetzbare Aufgabe", "description": "Kurzer Kontext", "priority": "high|medium|low", "daysUntilDue": 2}\n'
+            '  ]\n'
+            '}\n\n'
+            'Regeln:\n'
+            '- "bullets": 3 bis 6 prägnante, inhaltliche Stichpunkte über das Wesentliche der Aufzeichnung.\n'
+            '- "tasks": Konkrete, klar formulierte Aufgabenvorschläge aus dem Inhalt (leeres Array nur wenn wirklich keine Handlung ableitbar ist).\n'
+            '- "daysUntilDue": ganze Zahl (z.B. 0 für heute, 1 für morgen) oder null.\n\n'
+            '${noteTitle != null && noteTitle.isNotEmpty ? "Titel: $noteTitle\n" : ""}'
+            'Inhalt:\n$trimmed';
+
+        final response = await _callGeminiText(apiKey, prompt);
+        final cleanJson = response.replaceAll(RegExp(r'```json|```'), '').trim();
+        final dynamic decoded = json.decode(cleanJson);
+        if (decoded is Map<String, dynamic>) {
+          final bullets = (decoded['bullets'] as List? ?? [])
+              .map((e) => e.toString().trim())
+              .where((s) => s.isNotEmpty)
+              .toList();
+          final keywords = (decoded['keywords'] as List? ?? [])
+              .map((e) => e.toString().trim())
+              .where((s) => s.isNotEmpty)
+              .toList();
+          final now = DateTime.now();
+          final tasks = (decoded['tasks'] as List? ?? [])
+              .whereType<Map<String, dynamic>>()
+              .map((item) {
+            final days = (item['daysUntilDue'] as num?)?.toInt();
+            final prioRaw = (item['priority'] as String? ?? 'medium').toLowerCase();
+            final priority = ['low', 'medium', 'high'].contains(prioRaw) ? prioRaw : 'medium';
+            return SuggestedTaskDraft(
+              title: (item['title'] as String? ?? '').trim(),
+              description: (item['description'] as String? ?? '').trim(),
+              priority: priority,
+              dueDate: days != null ? DateTime(now.year, now.month, now.day, 17, 0).add(Duration(days: days)) : null,
+              isSelected: true,
+            );
+          }).where((t) => t.title.isNotEmpty).toList();
+
+          if (bullets.isNotEmpty) {
+            return ContentSummaryResult(
+              bulletPoints: bullets,
+              keywords: keywords.isNotEmpty
+                  ? keywords
+                  : TextAnalysisEngine.instance.extractKeywords(trimmed, maxCount: 6),
+              suggestedTasks: tasks.isNotEmpty
+                  ? tasks
+                  : TextAnalysisEngine.instance.extractSuggestedTasks(trimmed, noteTitle: noteTitle),
+            );
+          }
+        }
       } catch (e) {
-        // Fallback to local processing if API request fails
+        debugPrint('Gemini structured summary fallback: $e');
       }
     }
 
-    // High quality offline NLP analysis
-    return TextAnalysisEngine.instance.analyze(text);
+    // High quality offline content-based NLP summary & task suggestions
+    return TextAnalysisEngine.instance.summarizeContent(trimmed, noteTitle: noteTitle);
+  }
+
+  /// Summarizes text concisely in content-focused bullet points (no statistical metrics)
+  Future<String> summarizeText(String text) async {
+    if (text.trim().isEmpty) return 'Kein Text zum Zusammenfassen vorhanden.';
+
+    final structured = await summarizeAndSuggestTasks(text);
+    return structured.formattedMarkdown;
   }
 
   /// Improves grammar and writing style
@@ -306,39 +374,32 @@ class AIService {
       } catch (_) {}
     }
 
-    // Heuristic task extraction fallback
-    final tasks = <TaskItem>[];
-    final lines = text.split('\n');
-    final taskRegExp = RegExp(r'^(\[[ xX]\]|[-*•□\d.]+|\( \))\s*(.+)$');
-
-    for (final line in lines) {
-      final trimmed = line.trim();
-      final match = taskRegExp.firstMatch(trimmed);
-      if (match != null) {
-        final taskTitle = match.group(2)?.trim();
-        if (taskTitle != null && taskTitle.length > 1) {
-          tasks.add(TaskItem.create(
-            title: taskTitle,
-            priority: taskTitle.toLowerCase().contains('dringend') ? 'high' : 'medium',
-            dueDate: DateTime.now().add(const Duration(days: 1)),
-            linkedNoteId: noteId,
-            linkedNoteTitle: noteTitle.isNotEmpty ? noteTitle : 'Notiz',
-          ));
-        }
-      }
+    // Smart local task extraction fallback
+    final drafts = TextAnalysisEngine.instance.extractSuggestedTasks(text, noteTitle: noteTitle);
+    if (drafts.isNotEmpty) {
+      return drafts.map((d) {
+        final due = d.dueDate ?? DateTime.now().add(const Duration(days: 1));
+        return TaskItem.create(
+          title: d.title,
+          description: d.description,
+          priority: d.priority,
+          dueDate: due,
+          reminderDateTime: due.subtract(const Duration(hours: 2)),
+          linkedNoteId: noteId,
+          linkedNoteTitle: noteTitle.isNotEmpty ? noteTitle : 'Notiz',
+        );
+      }).toList();
     }
 
-    if (tasks.isEmpty) {
-      tasks.add(TaskItem.create(
+    return [
+      TaskItem.create(
         title: noteTitle.isNotEmpty ? 'Aufgabe zu: $noteTitle' : 'Notiz überprüfen',
         dueDate: DateTime.now().add(const Duration(days: 1)),
         priority: 'medium',
         linkedNoteId: noteId,
         linkedNoteTitle: noteTitle.isNotEmpty ? noteTitle : 'Notiz',
-      ));
-    }
-
-    return tasks;
+      ),
+    ];
   }
 
   /// Analyzes an audio recording: transcribes speech and extracts summary

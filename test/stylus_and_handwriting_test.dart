@@ -171,9 +171,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('KI-Assistent & Analyse'), findsOneWidget);
-    expect(find.text('Text & Handschrift analysieren & zusammenfassen'), findsOneWidget);
+    expect(find.text('Kurzzusammenfassung & Aufgabenvorschläge'), findsOneWidget);
     expect(find.text('Text verbessern & formatieren'), findsOneWidget);
-    expect(find.text('Aufgaben automatisch extrahieren'), findsOneWidget);
+    expect(find.text('Aufgaben automatisch vorschlagen'), findsOneWidget);
     expect(find.text('Mathe-KI & Formelrechner'), findsOneWidget);
   });
 }
