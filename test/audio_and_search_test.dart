@@ -115,7 +115,7 @@ void main() {
       await tester.pump();
 
       expect(find.text('GESPROCHENER TEXT (KLARSCHRIFT):'), findsOneWidget);
-      expect(find.byIcon(Icons.mic_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.mic_rounded), findsWidgets);
       expect(find.text('Aufzeichnung zusammenfassen (KI)'), findsOneWidget);
       expect(find.text('Transkript einfügen'), findsOneWidget);
     });
@@ -344,6 +344,95 @@ void main() {
 
       // Stroke ends at y=360, so Klarschrift must start cleanly below y=360!
       expect(relativeY, greaterThanOrEqualTo(395.0));
+    });
+
+    testWidgets('AudioRecorderSheet preserves long multi-paragraph Klarschrift without truncation', (tester) async {
+      NoteAudioRecording? savedRec;
+      String savedFormatted = '';
+
+      final longLines = List.generate(
+        25,
+        (i) => 'Zeile ${i + 1}: Dies ist ein vollständiger Satz aus einer langen Besprechungsaufnahme mit wichtigen Projektdetails.',
+      );
+      final longTranscript = longLines.join('\n');
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AudioRecorderSheet(
+              noteId: 'note_long_audio',
+              noteTitle: 'Lange Besprechung',
+              onTranscriptionComplete: (_) {},
+              onRecordingSaved: (rec, formatted) {
+                savedRec = rec;
+                savedFormatted = formatted;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.enterText(find.byType(TextField), longTranscript);
+      await tester.pump();
+
+      await tester.tap(find.text('Transkript einfügen'));
+      await tester.pump();
+
+      expect(savedRec, isNotNull);
+      expect(savedRec!.transcript, contains('Zeile 1:'));
+      expect(savedRec!.transcript, contains('Zeile 25:'));
+      expect(savedFormatted, contains('Zeile 25:'));
+    });
+
+    testWidgets('StylusCanvasScreen supports 16+ consecutive DIN A4 pages and persists pageCount', (tester) async {
+      Note? lastUpdated;
+      final note = Note(
+        id: 'note_multipage_1',
+        title: 'Mehrseitige Notiz',
+        content: '',
+        createdAt: DateTime.now(),
+        updatedAt: DateTime.now(),
+      );
+
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StylusCanvasScreen(
+            note: note,
+            title: note.title,
+            paperType: 'lined',
+            onSave: (_, _) {},
+            onNoteUpdated: (updated) => lastUpdated = updated,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Initially 1 page
+      expect(find.text('Seite 1/1'), findsOneWidget);
+
+      // Add 15 more pages (total 16 pages: Seite 1 + 15 weitere Seiten)
+      final addPageBtn = find.byKey(const Key('stylus_add_page_button'));
+      expect(addPageBtn, findsOneWidget);
+      for (int i = 0; i < 15; i++) {
+        await tester.ensureVisible(addPageBtn);
+        await tester.tap(addPageBtn);
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+
+      expect(find.text('Seite 16/16'), findsOneWidget);
+      expect(lastUpdated, isNotNull);
+      expect(lastUpdated!.pageCount, 16);
+
+      // Verify persisted in StorageService
+      final loaded = await StorageService.instance.loadNotes();
+      final persisted = loaded.firstWhere((n) => n.id == 'note_multipage_1');
+      expect(persisted.pageCount, 16);
     });
   });
 }

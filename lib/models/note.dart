@@ -88,6 +88,7 @@ class Note {
   final String paperType; // 'blank', 'grid', 'lined', 'dots', 'cornell', 'meeting', 'planner', 'custom'
   final String? templateImageBase64; // Uploaded custom template image
   final List<NoteAudioRecording> audioRecordings; // Gespeicherte Tonaufnahmen & Klarschrift
+  final int pageCount; // Anzahl der DIN A4 Seiten (1 bis 30+, automatisch erweiterbar)
 
   Note({
     required this.id,
@@ -107,6 +108,7 @@ class Note {
     this.paperType = 'blank',
     this.templateImageBase64,
     this.audioRecordings = const [],
+    this.pageCount = 1,
   });
 
   Note copyWith({
@@ -128,6 +130,7 @@ class Note {
     String? paperType,
     String? templateImageBase64,
     List<NoteAudioRecording>? audioRecordings,
+    int? pageCount,
   }) {
     return Note(
       id: id ?? this.id,
@@ -147,6 +150,7 @@ class Note {
       paperType: paperType ?? this.paperType,
       templateImageBase64: templateImageBase64 ?? this.templateImageBase64,
       audioRecordings: audioRecordings ?? this.audioRecordings,
+      pageCount: pageCount ?? this.pageCount,
     );
   }
 
@@ -169,6 +173,7 @@ class Note {
       'paperType': paperType,
       'templateImageBase64': templateImageBase64,
       'audioRecordings': audioRecordings.map((r) => r.toMap()).toList(),
+      'pageCount': pageCount,
     };
   }
 
@@ -194,6 +199,7 @@ class Note {
           .whereType<Map<String, dynamic>>()
           .map((item) => NoteAudioRecording.fromMap(item))
           .toList(),
+      pageCount: ((map['pageCount'] as num?)?.toInt() ?? 1).clamp(1, 50),
     );
   }
 

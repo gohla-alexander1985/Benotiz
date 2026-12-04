@@ -36,12 +36,14 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
   bool _wasSaved = false;
   bool _wasDiscarded = false;
   String? _recordedPath;
+  String? _errorMessage;
   int _recordDurationSeconds = 0;
   Timer? _timer;
 
-  // Live and final transcript in plain text (Klarschrift)
+  // Live and final transcript in plain text (Klarschrift) — unlimited length!
   String _liveTranscript = '';
   final TextEditingController _transcriptController = TextEditingController();
+  final ScrollController _liveScrollController = ScrollController();
 
   // Structured content summary (Stichpunkte + editable task suggestions)
   ContentSummaryResult? _summaryResult;
@@ -70,11 +72,12 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
     }
     SpeechService.instance.cancel();
     _transcriptController.dispose();
+    _liveScrollController.dispose();
     super.dispose();
   }
 
-  void _startTimer() {
-    _recordDurationSeconds = 0;
+  void _startTimer({bool reset = true}) {
+    if (reset) _recordDurationSeconds = 0;
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (mounted) {
@@ -85,26 +88,46 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
     });
   }
 
-  Future<void> _startRecording() async {
-    _liveTranscript = '';
-    _transcriptController.clear();
+  void _scrollLiveToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_liveScrollController.hasClients) {
+        _liveScrollController.animateTo(
+          _liveScrollController.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  Future<void> _startRecording({bool appendToExisting = false}) async {
+    final existingPrefix = appendToExisting ? _transcriptController.text.trim() : '';
+    if (!appendToExisting) {
+      _liveTranscript = '';
+      _transcriptController.clear();
+    } else {
+      _liveTranscript = existingPrefix;
+    }
     _summaryResult = null;
+    _errorMessage = null;
     _wasSaved = false;
     _wasDiscarded = false;
 
-    // 1. Live Speech Recognition (Prioritized on Web)
+    // 1. Live Speech Recognition (Continuous without length limit until Stop is pressed)
     if (SpeechService.instance.isSupported) {
       setState(() {
         _isRecording = true;
       });
-      _startTimer();
+      _startTimer(reset: !appendToExisting);
       await SpeechService.instance.startListening(
+        existingPrefix: existingPrefix,
         onLiveTranscript: (text) {
           if (mounted) {
             setState(() {
               _liveTranscript = text;
               _transcriptController.text = text;
             });
+            _scrollLiveToBottom();
             widget.onLiveTranscription?.call(text);
           }
         },
@@ -114,7 +137,17 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
               _liveTranscript = text;
               _transcriptController.text = text;
             });
+            _scrollLiveToBottom();
             widget.onLiveTranscription?.call(text);
+          }
+        },
+        onError: (err) {
+          if (mounted) {
+            setState(() {
+              _errorMessage = err;
+              _isRecording = false;
+            });
+            _timer?.cancel();
           }
         },
       );
@@ -127,7 +160,7 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
             _isRecording = true;
             _recordedPath = path;
           });
-          _startTimer();
+          _startTimer(reset: !appendToExisting);
         } else {
           setState(() {
             _isRecording = false;
@@ -268,15 +301,26 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
   }
 
   String _formatDuration(int seconds) {
-    final min = (seconds ~/ 60).toString().padLeft(2, '0');
+    final hrs = seconds ~/ 3600;
+    final min = ((seconds % 3600) ~/ 60).toString().padLeft(2, '0');
     final sec = (seconds % 60).toString().padLeft(2, '0');
+    if (hrs > 0) {
+      return '${hrs.toString().padLeft(2, '0')}:$min:$sec';
+    }
     return '$min:$sec';
+  }
+
+  int get _wordCount {
+    final text = _isRecording ? _liveTranscript.trim() : _transcriptController.text.trim();
+    if (text.isEmpty) return 0;
+    return text.split(RegExp(r'\s+')).where((w) => w.isNotEmpty).length;
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final words = _wordCount;
 
     return Container(
       padding: EdgeInsets.fromLTRB(
@@ -286,7 +330,7 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
         20 + MediaQuery.of(context).viewInsets.bottom,
       ),
       constraints: BoxConstraints(
-        maxHeight: MediaQuery.of(context).size.height * 0.9,
+        maxHeight: MediaQuery.of(context).size.height * 0.92,
       ),
       decoration: BoxDecoration(
         color: isDark ? const Color(0xFF131D38) : Colors.white,
@@ -322,8 +366,8 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
                 const SizedBox(width: 10),
                 Text(
                   _isRecording
-                      ? 'Tonaufnahme läuft...'
-                      : (_isAnalyzing ? 'Transkribiere...' : 'Aufnahme beendet'),
+                      ? 'Daueraufnahme läuft...'
+                      : (_isAnalyzing ? 'Transkribiere vollständig...' : 'Aufnahme beendet'),
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.bold,
                     fontSize: 18,
@@ -331,35 +375,91 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
 
-            // Duration Timer
+            // Duration Timer + Live Word Count
             Center(
-              child: Text(
-                _formatDuration(_recordDurationSeconds),
-                style: TextStyle(
-                  fontSize: 30,
-                  fontWeight: FontWeight.bold,
-                  fontFamily: 'monospace',
-                  color: _isRecording ? Colors.red.shade600 : theme.colorScheme.primary,
-                ),
+              child: Column(
+                children: [
+                  Text(
+                    _formatDuration(_recordDurationSeconds),
+                    style: TextStyle(
+                      fontSize: 30,
+                      fontWeight: FontWeight.bold,
+                      fontFamily: 'monospace',
+                      color: _isRecording ? Colors.red.shade600 : theme.colorScheme.primary,
+                    ),
+                  ),
+                  if (_isRecording)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Text(
+                        'Unbegrenzte Aufnahme aktiv – läuft durchgehend bis zum Stopp',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: isDark ? Colors.red.shade200 : Colors.red.shade700,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
+            if (_errorMessage != null) ...[
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.red.shade50,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.red.shade300),
+                ),
+                child: Text(
+                  _errorMessage!,
+                  style: TextStyle(color: Colors.red.shade800, fontSize: 12.5),
+                ),
+              ),
+            ],
             const SizedBox(height: 14),
 
-            // LIVE TEXT SECTION (Klarschrift)
-            Text(
-              'GESPROCHENER TEXT (KLARSCHRIFT):',
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.bold,
-                letterSpacing: 1.0,
-                color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
-              ),
+            // LIVE TEXT SECTION (Klarschrift) — Unlimited length, auto-scrolling!
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'GESPROCHENER TEXT (KLARSCHRIFT):',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: 1.0,
+                    color: isDark ? Colors.grey.shade400 : Colors.grey.shade600,
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0xFF1E3A66) : const Color(0xFFE3F2FD),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    '$words ${words == 1 ? "Wort" : "Wörter"}',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      color: isDark ? const Color(0xFF90CAF9) : const Color(0xFF1565C0),
+                    ),
+                  ),
+                ),
+              ],
             ),
             const SizedBox(height: 6),
             Container(
               padding: const EdgeInsets.all(12),
+              constraints: BoxConstraints(
+                minHeight: 110,
+                maxHeight: _isRecording ? 240 : 300,
+              ),
               decoration: BoxDecoration(
                 color: isDark ? const Color(0xFF182647) : const Color(0xFFF3F7FC),
                 borderRadius: BorderRadius.circular(14),
@@ -369,27 +469,33 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
                 ),
               ),
               child: _isRecording
-                  ? Text(
-                      _liveTranscript.isNotEmpty
-                          ? _liveTranscript
-                          : 'Sprich jetzt... Die gesprochenen Wörter werden direkt in Klarschrift erfasst.',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontStyle: _liveTranscript.isEmpty ? FontStyle.italic : FontStyle.normal,
-                        color: _liveTranscript.isEmpty ? Colors.grey.shade500 : (isDark ? Colors.white : Colors.black87),
-                        height: 1.4,
+                  ? SingleChildScrollView(
+                      controller: _liveScrollController,
+                      child: Text(
+                        _liveTranscript.isNotEmpty
+                            ? _liveTranscript
+                            : 'Sprich jetzt... Alle gesprochenen Wörter werden durchgehend und vollständig in Klarschrift erfasst.',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontStyle: _liveTranscript.isEmpty ? FontStyle.italic : FontStyle.normal,
+                          color: _liveTranscript.isEmpty ? Colors.grey.shade500 : (isDark ? Colors.white : Colors.black87),
+                          height: 1.45,
+                        ),
                       ),
                     )
                   : TextField(
                       controller: _transcriptController,
-                      maxLines: 4,
+                      minLines: 6,
+                      maxLines: 14,
+                      keyboardType: TextInputType.multiline,
+                      onChanged: (_) => setState(() {}),
                       decoration: const InputDecoration(
                         border: InputBorder.none,
-                        hintText: 'Transkribierter Text (Klarschrift)...',
+                        hintText: 'Vollständiger transkribierter Text (Klarschrift)...',
                         isDense: true,
                         contentPadding: EdgeInsets.zero,
                       ),
-                      style: const TextStyle(fontSize: 14, height: 1.4),
+                      style: const TextStyle(fontSize: 14, height: 1.45),
                     ),
             ),
             const SizedBox(height: 16),
@@ -475,13 +581,20 @@ class _AudioRecorderSheetState extends State<AudioRecorderSheet> {
                       ),
                     ),
                     const SizedBox(width: 8),
+                    Tooltip(
+                      message: 'Weiter aufnehmen (an bestehenden Text anhängen)',
+                      child: IconButton(
+                        icon: const Icon(Icons.mic_rounded, color: Color(0xFF1565C0)),
+                        onPressed: () => _startRecording(appendToExisting: true),
+                      ),
+                    ),
                     IconButton(
                       icon: const Icon(Icons.refresh_rounded),
                       tooltip: 'Neu aufnehmen',
                       onPressed: () async {
                         await AudioService.instance.cancelRecording();
                         SpeechService.instance.cancel();
-                        _startRecording();
+                        _startRecording(appendToExisting: false);
                       },
                     ),
                     IconButton(

@@ -445,10 +445,9 @@ class AIService {
             {
               'parts': [
                 {
-                  'text': 'Analysiere diese Tonaufnahme auf Deutsch. '
-                      'Erstelle: 1) Eine genaue, wortwörtliche Transkription des Gesagten in Klarschrift (ohne Metatexte), '
-                      '2) Eine kurze Zusammenfassung und '
-                      '3) Eine Liste von extrahierten Aufgaben/To-Dos falls vorhanden.',
+                  'text': 'Transkribiere diese gesamte deutsche Tonaufnahme VOLLSTÄNDIG und wortwörtlich von Anfang bis Ende in Klarschrift. '
+                      'Kürze nichts ab und lasse keine Sätze oder Abschnitte weg. '
+                      'Gib ausschließlich die vollständige Klarschrift ohne Vorwort oder Metakommentare zurück.',
                 },
                 {
                   'inline_data': {

@@ -177,6 +177,12 @@ class StylusCanvasScreen extends StatefulWidget {
 }
 
 class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
+  static const double kPageWidth = 860.0;
+  static const double kPageHeight = 1220.0;
+  static const double kPageGap = 28.0;
+  static const double kPagePitch = kPageHeight + kPageGap;
+  static const int kMaxPages = 30; // Mindestens 16+ Seiten (Seite 1 + bis zu 29 weitere Seiten)
+
   final List<DrawingStroke> _strokes = [];
   final List<List<DrawingStroke>> _undoStack = [];
   final List<List<DrawingStroke>> _redoStack = [];
@@ -187,6 +193,8 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
   List<NoteAudioRecording> _audioRecordings = [];
   String? _liveSpokenText;
   bool _hasUnsavedChanges = false;
+  int _pageCount = 1;
+  int _currentPageIndex = 0;
 
   final TransformationController _transformationController = TransformationController();
   double _currentScale = 1.0;
@@ -230,6 +238,10 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
     _audioRecordings = List<NoteAudioRecording>.from(widget.note?.audioRecordings ?? const []);
     _transformationController.addListener(_onZoomChanged);
     _loadInitialStrokes();
+    _pageCount = max(
+      (widget.note?.pageCount ?? 1).clamp(1, kMaxPages),
+      _computeMinimumRequiredPages(),
+    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         final screenWidth = MediaQuery.of(context).size.width;
@@ -240,26 +252,122 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
     });
   }
 
+  int _computeMinimumRequiredPages() {
+    double maxY = 0.0;
+    for (final s in _strokes) {
+      for (final pt in s.points) {
+        if (pt.offset.dy > maxY) maxY = pt.offset.dy;
+      }
+    }
+    int strokePages = maxY > 0 ? ((maxY / kPagePitch).floor() + 1) : 1;
+    // If strokes already reach bottom 25% of that page, automatically ensure next page exists
+    if (maxY > 0) {
+      final pageStart = (strokePages - 1) * kPagePitch;
+      if (maxY >= pageStart + kPageHeight * 0.72 && strokePages < kMaxPages) {
+        strokePages++;
+      }
+    }
+
+    int textPages = 1;
+    if (_noteContent.isNotEmpty || _audioRecordings.isNotEmpty) {
+      final estH = _estimateKlarschriftHeight();
+      final top = _computeKlarschriftTop(estH);
+      final bottomY = top + estH + 80.0;
+      textPages = ((bottomY / kPagePitch).ceil()).clamp(1, kMaxPages);
+    }
+
+    return max(1, max(strokePages, textPages)).clamp(1, kMaxPages);
+  }
+
+  void _ensureNextPageIfNearBottom(double strokeMaxY) {
+    if (_pageCount >= kMaxPages) return;
+    final lastPageStart = (_pageCount - 1) * kPagePitch;
+    if (strokeMaxY >= lastPageStart + kPageHeight * 0.72) {
+      setState(() {
+        _pageCount = min(kMaxPages, _pageCount + 1);
+        _hasUnsavedChanges = true;
+      });
+      if (mounted) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('📄 Seite $_pageCount wurde automatisch angefügt.'),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+      }
+    }
+  }
+
+  void _addNewPage({bool jumpToNewPage = true}) {
+    if (_pageCount >= kMaxPages) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Maximale Seitenanzahl ($kMaxPages Seiten) erreicht.'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+    setState(() {
+      _pageCount++;
+      _hasUnsavedChanges = true;
+    });
+    _persistCurrentNote(includeDrawing: false);
+    if (jumpToNewPage) {
+      _goToPage(_pageCount - 1);
+    }
+  }
+
+  void _goToPage(int pageIndex) {
+    final targetIndex = pageIndex.clamp(0, _pageCount - 1);
+    final currentTx = _transformationController.value.getTranslation().x;
+    final targetTy = -(targetIndex * kPagePitch * _currentScale);
+
+    final matrix = Matrix4.identity()
+      ..setEntry(0, 0, _currentScale)
+      ..setEntry(1, 1, _currentScale)
+      ..setEntry(2, 2, 1.0)
+      ..setEntry(0, 3, currentTx)
+      ..setEntry(1, 3, targetTy);
+
+    setState(() {
+      _currentPageIndex = targetIndex;
+      _transformationController.value = matrix;
+    });
+  }
+
   void _fitToScreenWidth({double? viewportWidth}) {
-    final vpWidth = viewportWidth ?? (mounted ? MediaQuery.of(context).size.width : 860.0);
-    const canvasTotalWidth = 860.0 + 48.0; // 860 + horizontal margins 24*2
+    final vpWidth = viewportWidth ?? (mounted ? MediaQuery.of(context).size.width : kPageWidth);
+    const canvasTotalWidth = kPageWidth + 48.0; // 860 + horizontal margins 24*2
     final fitScale = (vpWidth / canvasTotalWidth).clamp(0.25, 1.2);
     _zoomTo(fitScale);
   }
 
   void _onZoomChanged() {
-    final scale = _transformationController.value.getMaxScaleOnAxis();
-    if ((scale - _currentScale).abs() > 0.03) {
+    final mat = _transformationController.value;
+    final scale = mat.getMaxScaleOnAxis();
+    final ty = mat.getTranslation().y;
+    final approxPage = ((-ty / max(0.25, scale)) / kPagePitch).round().clamp(0, _pageCount - 1);
+
+    if ((scale - _currentScale).abs() > 0.03 || approxPage != _currentPageIndex) {
       setState(() {
         _currentScale = scale;
+        _currentPageIndex = approxPage;
       });
     }
   }
 
   void _zoomTo(double targetScale) {
+    final targetTy = _currentPageIndex > 0 ? -(_currentPageIndex * kPagePitch * targetScale) : 0.0;
+    final matrix = Matrix4.identity()
+      ..setEntry(0, 0, targetScale)
+      ..setEntry(1, 1, targetScale)
+      ..setEntry(2, 2, 1.0)
+      ..setEntry(1, 3, targetTy);
     setState(() {
       _currentScale = targetScale;
-      _transformationController.value = Matrix4.diagonal3Values(targetScale, targetScale, 1.0);
+      _transformationController.value = matrix;
     });
   }
 
@@ -523,11 +631,17 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
     }
 
     if (_currentStroke == null) return;
+    final finishedStroke = _currentStroke!;
+    double maxStrokeY = 0.0;
+    for (final pt in finishedStroke.points) {
+      if (pt.offset.dy > maxStrokeY) maxStrokeY = pt.offset.dy;
+    }
     setState(() {
-      _strokes.add(_currentStroke!);
+      _strokes.add(finishedStroke);
       _currentStroke = null;
       _hasUnsavedChanges = true;
     });
+    _ensureNextPageIfNearBottom(maxStrokeY);
   }
 
   void _onPointerCancel(PointerCancelEvent event) {
@@ -634,6 +748,7 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
       drawingData: strokeJson,
       drawingImageBase64: base64Image,
       clearDrawing: includeDrawing && _strokes.isEmpty && _hasUnsavedChanges,
+      pageCount: _pageCount,
       updatedAt: DateTime.now(),
     );
     _currentNote = updated;
@@ -764,6 +879,7 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
                   ? '${_noteContent.trim()}\n\n$formattedOutput'
                   : formattedOutput;
             }
+            _pageCount = max(_pageCount, _computeMinimumRequiredPages());
           });
           await _persistCurrentNote(includeDrawing: false);
           if (mounted) {
@@ -1331,27 +1447,28 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
   }
 
   /// Estimates the vertical height needed to render the saved Klarschrift and live dictation block
-  /// so we can place it without ever overlapping handwritten strokes or other content.
+  /// so we can place it without ever overlapping handwritten strokes or clipping long transcripts.
   double _estimateKlarschriftHeight() {
-    double height = 40.0; // Card padding & header
+    double height = 48.0; // Card padding & header
     if (_audioRecordings.isNotEmpty) {
-      height += 30.0;
+      height += 32.0;
     }
     if (_noteContent.isNotEmpty) {
       for (final line in _noteContent.split('\n')) {
         if (line.trim().isEmpty) {
           height += 10.0;
         } else {
-          final wrappedLines = max(1, (line.length / 82).ceil());
+          final wrappedLines = max(1, (line.length / 78).ceil());
           height += wrappedLines * 24.0 + 6.0;
         }
       }
     }
     if (_liveSpokenText != null && _liveSpokenText!.isNotEmpty) {
-      final wrappedLines = max(1, (_liveSpokenText!.length / 76).ceil());
+      final wrappedLines = max(1, (_liveSpokenText!.length / 74).ceil());
       height += 48.0 + wrappedLines * 22.0;
     }
-    return height.clamp(80.0, 2400.0);
+    // Allow unlimited multi-page growth up to kMaxPages
+    return height.clamp(80.0, kMaxPages * kPagePitch);
   }
 
   /// Computes a vertical offset (top Y) for the Klarschrift block that NEVER overlaps
@@ -1396,9 +1513,15 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
         _audioRecordings.isNotEmpty;
     final estimatedKlarschriftHeight = hasKlarschrift ? _estimateKlarschriftHeight() : 0.0;
     final klarschriftTop = hasKlarschrift ? _computeKlarschriftTop(estimatedKlarschriftHeight) : 0.0;
-    final double paperHeight = hasKlarschrift
-        ? max(1220.0, klarschriftTop + estimatedKlarschriftHeight + 120.0)
-        : 1220.0;
+
+    int requiredPagesForKlarschrift = 1;
+    if (hasKlarschrift) {
+      final neededBottom = klarschriftTop + estimatedKlarschriftHeight + 80.0;
+      requiredPagesForKlarschrift = (neededBottom / kPagePitch).ceil().clamp(1, kMaxPages);
+    }
+    final int effectivePageCount = max(_pageCount, requiredPagesForKlarschrift).clamp(1, kMaxPages);
+    final double totalCanvasHeight =
+        effectivePageCount * kPageHeight + (effectivePageCount - 1) * kPageGap;
 
     return PopScope(
       canPop: true,
@@ -1919,125 +2042,292 @@ class _StylusCanvasScreenState extends State<StylusCanvasScreen> {
                             );
                           }).toList(),
                         ),
+                      const SizedBox(width: 12),
+                      const VerticalDivider(width: 12),
+
+                      // Multi-Page Navigation (Seite 1..30+)
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: isDark ? const Color(0xFF1E3A66) : const Color(0xFFE3F2FD),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: const Color(0xFF1565C0).withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            InkWell(
+                              borderRadius: BorderRadius.circular(6),
+                              onTap: _currentPageIndex > 0 ? () => _goToPage(_currentPageIndex - 1) : null,
+                              child: Padding(
+                                padding: const EdgeInsets.all(3),
+                                child: Icon(
+                                  Icons.keyboard_arrow_up_rounded,
+                                  size: 18,
+                                  color: _currentPageIndex > 0
+                                      ? (isDark ? const Color(0xFF90CAF9) : const Color(0xFF1565C0))
+                                      : Colors.grey,
+                                ),
+                              ),
+                            ),
+                            PopupMenuButton<int>(
+                              tooltip: 'Zu Seite springen oder neue Seite anfügen',
+                              onSelected: (val) {
+                                if (val == -1) {
+                                  _addNewPage(jumpToNewPage: true);
+                                } else {
+                                  _goToPage(val);
+                                }
+                              },
+                              itemBuilder: (ctx) => [
+                                for (int i = 0; i < effectivePageCount; i++)
+                                  PopupMenuItem<int>(
+                                    value: i,
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          i == _currentPageIndex
+                                              ? Icons.description_rounded
+                                              : Icons.description_outlined,
+                                          size: 16,
+                                          color: i == _currentPageIndex ? const Color(0xFF1565C0) : null,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          'Seite ${i + 1}',
+                                          style: TextStyle(
+                                            fontWeight: i == _currentPageIndex ? FontWeight.bold : FontWeight.normal,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                if (effectivePageCount < kMaxPages) ...[
+                                  const PopupMenuDivider(),
+                                  PopupMenuItem<int>(
+                                    value: -1,
+                                    child: Row(
+                                      children: [
+                                        const Icon(Icons.note_add_rounded, size: 17, color: Color(0xFF1565C0)),
+                                        const SizedBox(width: 8),
+                                        Text(
+                                          '+ Seite ${effectivePageCount + 1} hinzufügen',
+                                          style: const TextStyle(
+                                            fontWeight: FontWeight.bold,
+                                            color: Color(0xFF1565C0),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ],
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                child: Text(
+                                  'Seite ${_currentPageIndex + 1}/$effectivePageCount',
+                                  key: const Key('stylus_page_indicator'),
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.bold,
+                                    color: isDark ? const Color(0xFF90CAF9) : const Color(0xFF1565C0),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(6),
+                              onTap: () {
+                                if (_currentPageIndex < effectivePageCount - 1) {
+                                  _goToPage(_currentPageIndex + 1);
+                                } else if (effectivePageCount < kMaxPages) {
+                                  _addNewPage(jumpToNewPage: true);
+                                }
+                              },
+                              child: Padding(
+                                padding: const EdgeInsets.all(3),
+                                child: Icon(
+                                  Icons.keyboard_arrow_down_rounded,
+                                  size: 18,
+                                  color: (_currentPageIndex < effectivePageCount - 1 || effectivePageCount < kMaxPages)
+                                      ? (isDark ? const Color(0xFF90CAF9) : const Color(0xFF1565C0))
+                                      : Colors.grey,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            InkWell(
+                              key: const Key('stylus_add_page_button'),
+                              borderRadius: BorderRadius.circular(8),
+                              onTap: effectivePageCount < kMaxPages
+                                  ? () => _addNewPage(jumpToNewPage: true)
+                                  : null,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: effectivePageCount < kMaxPages
+                                      ? const Color(0xFF1565C0)
+                                      : Colors.grey,
+                                  borderRadius: BorderRadius.circular(7),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.add_rounded, size: 14, color: Colors.white),
+                                    SizedBox(width: 2),
+                                    Text(
+                                      'Seite',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ],
                   ),
                 ),
               ),
 
-              // Interactive Stylus Drawing Canvas with A4 background & Pinch-to-Zoom
+              // Interactive Multi-Page Stylus Drawing Canvas (1 bis 30 DIN A4 Seiten)
               Expanded(
                 child: Container(
                   color: isDark ? const Color(0xFF0F172A) : const Color(0xFFE8EEF5), // Schreibtisch-Hintergrund
                   child: InteractiveViewer(
                     transformationController: _transformationController,
+                    constrained: false,
                     minScale: 0.25,
                     maxScale: 3.5,
-                    boundaryMargin: const EdgeInsets.all(500),
+                    boundaryMargin: const EdgeInsets.fromLTRB(400, 160, 400, 600),
                     panEnabled: _isPanMode,
                     scaleEnabled: true,
-                    child: RawGestureDetector(
-                      gestures: {
-                        StylusPanBlockerGestureRecognizer:
-                            GestureRecognizerFactoryWithHandlers<StylusPanBlockerGestureRecognizer>(
-                          () => StylusPanBlockerGestureRecognizer(
-                            isStylusActive: () => _activeStylusCount > 0,
-                            fingerDrawingEnabled: () => _fingerDrawingEnabled,
-                            isPanMode: () => _isPanMode,
-                          ),
-                          (StylusPanBlockerGestureRecognizer instance) {},
-                        ),
-                      },
-                      behavior: HitTestBehavior.opaque,
-                      child: Container(
-                        width: 860,
-                        height: paperHeight,
-                        margin: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
-                        decoration: BoxDecoration(
-                          color: isDark ? const Color(0xFF1E293B) : Colors.white,
-                          borderRadius: BorderRadius.circular(8),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withAlpha(isDark ? 60 : 25),
-                              blurRadius: 15,
-                              offset: const Offset(0, 4),
-                            ),
-                          ],
-                        ),
-                        child: Listener(
-                          key: const Key('stylus_drawing_canvas'),
-                          behavior: HitTestBehavior.opaque,
-                          onPointerDown: _onPointerDown,
-                          onPointerMove: _onPointerMove,
-                          onPointerUp: _onPointerUp,
-                          onPointerCancel: _onPointerCancel,
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              CustomPaint(
-                                painter: A4PaperPainter(
-                                  paperType: widget.paperType,
-                                  isDark: isDark,
-                                ),
-                                foregroundPainter: StylusCanvasPainter(
-                                  strokes: _strokes,
-                                  currentStroke: _currentStroke,
-                                ),
-                                size: Size(860, paperHeight),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        RawGestureDetector(
+                          gestures: {
+                            StylusPanBlockerGestureRecognizer:
+                                GestureRecognizerFactoryWithHandlers<StylusPanBlockerGestureRecognizer>(
+                              () => StylusPanBlockerGestureRecognizer(
+                                isStylusActive: () => _activeStylusCount > 0,
+                                fingerDrawingEnabled: () => _fingerDrawingEnabled,
+                                isPanMode: () => _isPanMode,
                               ),
-                              if (widget.title != null && widget.title!.isNotEmpty)
-                                Positioned(
-                                  top: 32,
-                                  left: 44,
-                                  right: 44,
-                                  child: IgnorePointer(
-                                    child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          widget.title!,
-                                          style: TextStyle(
-                                            fontSize: 24,
-                                            fontWeight: FontWeight.bold,
-                                            color: isDark ? const Color(0xFFF1F5F9) : const Color(0xFF0D253F),
-                                          ),
-                                        ),
-                                        const Divider(color: Color(0xFFE2E8F0), thickness: 1.5, height: 16),
-                                      ],
+                              (StylusPanBlockerGestureRecognizer instance) {},
+                            ),
+                          },
+                          behavior: HitTestBehavior.opaque,
+                          child: Container(
+                            width: kPageWidth,
+                            height: totalCanvasHeight,
+                            margin: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                            child: Listener(
+                              key: const Key('stylus_drawing_canvas'),
+                              behavior: HitTestBehavior.opaque,
+                              onPointerDown: _onPointerDown,
+                              onPointerMove: _onPointerMove,
+                              onPointerUp: _onPointerUp,
+                              onPointerCancel: _onPointerCancel,
+                              child: Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  CustomPaint(
+                                    painter: MultiPageA4CanvasPainter(
+                                      paperType: widget.paperType,
+                                      isDark: isDark,
+                                      pageCount: effectivePageCount,
+                                      pageHeight: kPageHeight,
+                                      pageGap: kPageGap,
                                     ),
+                                    foregroundPainter: StylusCanvasPainter(
+                                      strokes: _strokes,
+                                      currentStroke: _currentStroke,
+                                    ),
+                                    size: Size(kPageWidth, totalCanvasHeight),
                                   ),
-                                ),
-                              if (hasKlarschrift)
-                                Positioned(
-                                  top: klarschriftTop,
-                                  left: 44,
-                                  right: 44,
-                                  bottom: 32,
-                                  child: IgnorePointer(
-                                    child: SingleChildScrollView(
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          if (_noteContent.isNotEmpty || _audioRecordings.isNotEmpty)
-                                            _buildKlarschriftContent(isDark),
-                                          if (_liveSpokenText != null && _liveSpokenText!.isNotEmpty)
-                                            _buildLiveDictationBadge(isDark),
-                                        ],
+                                  if (widget.title != null && widget.title!.isNotEmpty)
+                                    Positioned(
+                                      top: 32,
+                                      left: 44,
+                                      right: 44,
+                                      child: IgnorePointer(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              widget.title!,
+                                              style: TextStyle(
+                                                fontSize: 24,
+                                                fontWeight: FontWeight.bold,
+                                                color: isDark ? const Color(0xFFF1F5F9) : const Color(0xFF0D253F),
+                                              ),
+                                            ),
+                                            const Divider(color: Color(0xFFE2E8F0), thickness: 1.5, height: 16),
+                                          ],
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                ),
-                              if (_currentEraserPos != null)
-                                CustomPaint(
-                                  painter: EraserCursorPainter(
-                                    position: _currentEraserPos!,
-                                    radius: _eraserRadius,
-                                  ),
-                                  size: Size(860, paperHeight),
-                                ),
-                            ],
+                                  if (hasKlarschrift)
+                                    Positioned(
+                                      top: klarschriftTop,
+                                      left: 44,
+                                      right: 44,
+                                      child: IgnorePointer(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (_noteContent.isNotEmpty || _audioRecordings.isNotEmpty)
+                                              _buildKlarschriftContent(isDark),
+                                            if (_liveSpokenText != null && _liveSpokenText!.isNotEmpty)
+                                              _buildLiveDictationBadge(isDark),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  if (_currentEraserPos != null)
+                                    CustomPaint(
+                                      painter: EraserCursorPainter(
+                                        position: _currentEraserPos!,
+                                        radius: _eraserRadius,
+                                      ),
+                                      size: Size(kPageWidth, totalCanvasHeight),
+                                    ),
+                                ],
+                              ),
+                            ),
                           ),
                         ),
-                      ),
+                        // Quick bottom button to append further pages (up to 30 pages)
+                        if (effectivePageCount < kMaxPages)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 48, top: 4),
+                            child: OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                                backgroundColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                              ),
+                              onPressed: () => _addNewPage(jumpToNewPage: true),
+                              icon: const Icon(Icons.note_add_rounded, color: Color(0xFF1565C0)),
+                              label: Text(
+                                '+ Weitere DIN A4 Seite hinzufügen (Seite ${effectivePageCount + 1} von max. $kMaxPages)',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  color: isDark ? const Color(0xFF90CAF9) : const Color(0xFF1565C0),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                 ),

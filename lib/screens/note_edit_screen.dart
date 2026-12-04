@@ -1361,6 +1361,7 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
                         paperType: _currentNote.paperType,
                         backgroundImageBase64: _currentNote.templateImageBase64,
                         isDarkMode: isDark,
+                        pageCount: _currentNote.pageCount,
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
@@ -1679,6 +1680,31 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
                                 ),
                               ),
                             ],
+                            if (!isReadOnly && _currentNote.pageCount < 30) ...[
+                              const SizedBox(height: 16),
+                              Center(
+                                child: OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                  ),
+                                  icon: const Icon(Icons.note_add_rounded, size: 17, color: Color(0xFF1565C0)),
+                                  label: Text(
+                                    '+ Weitere DIN A4 Seite hinzufügen (aktuell ${_currentNote.pageCount} ${_currentNote.pageCount == 1 ? "Seite" : "Seiten"})',
+                                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
+                                  ),
+                                  onPressed: () async {
+                                    setState(() {
+                                      _currentNote = _currentNote.copyWith(
+                                        pageCount: (_currentNote.pageCount + 1).clamp(1, 30),
+                                      );
+                                      _hasChanges = true;
+                                    });
+                                    await _saveNote();
+                                  },
+                                ),
+                              ),
+                            ],
                             const SizedBox(height: 100),
                           ],
                         ),
@@ -1690,7 +1716,7 @@ class _NoteEditScreenState extends State<NoteEditScreen> {
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
                     decoration: BoxDecoration(
-                      color: Colors.white,
+                      color: isDark ? const Color(0xFF1E293B) : Colors.white,
                       border: Border(top: BorderSide(color: Colors.black.withAlpha(15))),
                     ),
                     child: Row(

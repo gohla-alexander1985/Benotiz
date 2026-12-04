@@ -6,11 +6,18 @@ import 'speech_platform_interface.dart';
 
 class SpeechPlatformWeb implements SpeechPlatform {
   html.SpeechRecognition? _recognition;
+  int _sessionId = 0;
   bool _isListening = false;
   bool _explicitlyStopped = false;
+  int _consecutiveQuickRestarts = 0;
+
   String _accumulatedTranscript = '';
-  String _sessionTranscript = '';
+  String _sessionFinalTranscript = '';
+  String _sessionInterimTranscript = '';
+
   Timer? _restartTimer;
+  Timer? _watchdogTimer;
+
   void Function(String text, bool isFinal)? _onResultCallback;
   void Function(String error)? _onErrorCallback;
   void Function(String finalTranscript)? _onEndCallback;
@@ -30,15 +37,18 @@ class SpeechPlatformWeb implements SpeechPlatform {
     }
 
     _explicitlyStopped = false;
+    _consecutiveQuickRestarts = 0;
     _accumulatedTranscript = '';
-    _sessionTranscript = '';
+    _sessionFinalTranscript = '';
+    _sessionInterimTranscript = '';
     _onResultCallback = onResult;
     _onErrorCallback = onError;
     _onEndCallback = onEnd;
 
     try {
-      _stopCurrent();
+      _stopCurrentInternal();
       _startSession();
+      _startWatchdog();
       return true;
     } catch (e) {
       debugPrint('SpeechPlatformWeb start error: $e');
@@ -47,13 +57,82 @@ class SpeechPlatformWeb implements SpeechPlatform {
     }
   }
 
+  void _startWatchdog() {
+    _watchdogTimer?.cancel();
+    _watchdogTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (_explicitlyStopped) {
+        _watchdogTimer?.cancel();
+        _watchdogTimer = null;
+        return;
+      }
+      // If browser silently dropped recognition while user is still recording, restart cleanly
+      if (!_isListening && _restartTimer == null) {
+        debugPrint('Web Speech watchdog: restarting stalled session');
+        _startSession();
+      }
+    });
+  }
+
+  String _mergeTranscript(String base, String addition) {
+    final cleanBase = base.trim();
+    final cleanAdd = addition.trim();
+    if (cleanBase.isEmpty) return cleanAdd;
+    if (cleanAdd.isEmpty) return cleanBase;
+
+    // Avoid accidental duplicate tail/head overlap on mobile Chrome session restarts
+    final lowerBase = cleanBase.toLowerCase();
+    final lowerAdd = cleanAdd.toLowerCase();
+    if (lowerBase.endsWith(lowerAdd)) {
+      return cleanBase;
+    }
+    return '$cleanBase $cleanAdd';
+  }
+
+  void _commitSessionTranscript() {
+    final sessionCombined = _mergeTranscript(_sessionFinalTranscript, _sessionInterimTranscript);
+    if (sessionCombined.isNotEmpty) {
+      _accumulatedTranscript = _mergeTranscript(_accumulatedTranscript, sessionCombined);
+    }
+    _sessionFinalTranscript = '';
+    _sessionInterimTranscript = '';
+  }
+
+  String _currentFullTranscript() {
+    final sessionCombined = _mergeTranscript(_sessionFinalTranscript, _sessionInterimTranscript);
+    return _mergeTranscript(_accumulatedTranscript, sessionCombined);
+  }
+
+  void _scheduleRestart({int? delayMs}) {
+    if (_explicitlyStopped) return;
+    _restartTimer?.cancel();
+
+    // Gentle backoff only when consecutive empty restarts happen rapidly, capped at 1200ms
+    final effectiveDelay = delayMs ??
+        (_consecutiveQuickRestarts <= 2
+            ? 250
+            : (_consecutiveQuickRestarts <= 5 ? 550 : 1000));
+
+    _restartTimer = Timer(Duration(milliseconds: effectiveDelay), () {
+      _restartTimer = null;
+      if (!_explicitlyStopped) {
+        _startSession();
+      }
+    });
+  }
+
   void _startSession() {
     if (_explicitlyStopped) return;
 
+    _sessionId++;
+    final int mySession = _sessionId;
+
     try {
-      if (_recognition != null) {
+      // Detach old recognition cleanly without letting its late events affect the new session
+      final oldRec = _recognition;
+      _recognition = null;
+      if (oldRec != null) {
         try {
-          _recognition!.abort();
+          oldRec.abort();
         } catch (_) {}
       }
 
@@ -64,66 +143,74 @@ class SpeechPlatformWeb implements SpeechPlatform {
       rec.maxAlternatives = 1;
 
       rec.onResult.listen((event) {
+        if (mySession != _sessionId || _explicitlyStopped) return;
         try {
           final results = event.results;
           if (results == null) return;
 
-          String interim = '';
-          String finalTrans = '';
+          _consecutiveQuickRestarts = 0;
+
+          final finalSegments = <String>[];
+          final interimSegments = <String>[];
           bool hasFinal = false;
 
           for (int i = 0; i < results.length; i++) {
             final res = results[i];
             if ((res.length ?? 0) > 0) {
               final item = res.item(0);
-              final transcript = item.transcript ?? '';
+              final transcript = (item.transcript ?? '').trim();
+              if (transcript.isEmpty) continue;
+
               if (res.isFinal == true) {
-                finalTrans += '$transcript ';
+                // Guard against Android Chrome repeating the exact same final segment consecutively
+                if (finalSegments.isEmpty ||
+                    finalSegments.last.toLowerCase() != transcript.toLowerCase()) {
+                  finalSegments.add(transcript);
+                }
                 hasFinal = true;
               } else {
-                interim += transcript;
+                interimSegments.add(transcript);
               }
             }
           }
 
-          _sessionTranscript = ('$finalTrans $interim').trim();
-          final full = _accumulatedTranscript.isNotEmpty
-              ? (_sessionTranscript.isNotEmpty
-                  ? '$_accumulatedTranscript $_sessionTranscript'
-                  : _accumulatedTranscript)
-              : _sessionTranscript;
+          _sessionFinalTranscript = finalSegments.join(' ').trim();
+          _sessionInterimTranscript = interimSegments.join(' ').trim();
 
-          _onResultCallback?.call(full.trim(), hasFinal);
+          final full = _currentFullTranscript();
+          if (full.isNotEmpty) {
+            _onResultCallback?.call(full, hasFinal);
+          }
         } catch (e) {
           debugPrint('Error in SpeechRecognition.onResult: $e');
         }
       });
 
       rec.onError.listen((event) {
+        if (mySession != _sessionId || _explicitlyStopped) return;
         try {
           final dynamic dynEvent = event;
           final String errorType = (dynEvent.error as String?) ?? '';
           debugPrint('Web Speech onError: $errorType');
 
-          // 'no-speech' is triggered when the user pauses. Not a fatal error.
-          if (errorType == 'no-speech') {
-            return;
-          }
-
           if (errorType == 'not-allowed' || errorType == 'service-not-allowed') {
             _explicitlyStopped = true;
             _isListening = false;
+            _watchdogTimer?.cancel();
+            _restartTimer?.cancel();
             _onErrorCallback?.call(
               'Mikrofon-Berechtigung im Browser nicht erteilt. Bitte erlaube den Mikrofonzugriff.',
             );
             return;
           }
 
-          if (errorType == 'audio-capture') {
-            _onErrorCallback?.call(
-              'Mikrofon wird bereits von einer anderen Funktion verwendet.',
-            );
-            return;
+          // Non-fatal / transient errors ('no-speech', 'aborted', 'network', transient 'audio-capture'):
+          // Keep recording alive until user explicitly stops!
+          if (errorType == 'network' || errorType == 'audio-capture' || errorType == 'aborted') {
+            _isListening = false;
+            _commitSessionTranscript();
+            _consecutiveQuickRestarts++;
+            _scheduleRestart(delayMs: 600);
           }
         } catch (e) {
           debugPrint('Error reading speech error event: $e');
@@ -131,51 +218,56 @@ class SpeechPlatformWeb implements SpeechPlatform {
       });
 
       rec.onEnd.listen((_) {
-        debugPrint('Web Speech onEnd (isListening: $_isListening, stopped: $_explicitlyStopped)');
+        if (mySession != _sessionId) return;
+        debugPrint('Web Speech onEnd (stopped: $_explicitlyStopped)');
 
-        // Merge this session's finalized words
-        if (_sessionTranscript.trim().isNotEmpty) {
-          _accumulatedTranscript = _accumulatedTranscript.isNotEmpty
-              ? '$_accumulatedTranscript $_sessionTranscript'.trim()
-              : _sessionTranscript.trim();
-          _sessionTranscript = '';
-        }
+        // Preserve every recognized word from the ended session before restarting
+        final hadText = _sessionFinalTranscript.isNotEmpty || _sessionInterimTranscript.isNotEmpty;
+        _commitSessionTranscript();
+        _isListening = false;
 
-        if (_isListening && !_explicitlyStopped) {
-          // Continuous restart after Chrome's silence timeout
-          _restartTimer?.cancel();
-          _restartTimer = Timer(const Duration(milliseconds: 150), () {
-            if (_isListening && !_explicitlyStopped) {
-              try {
-                _startSession();
-              } catch (e) {
-                debugPrint('Web Speech restart exception: $e');
-              }
-            }
-          });
+        if (!_explicitlyStopped) {
+          if (!hadText) {
+            _consecutiveQuickRestarts++;
+          } else {
+            _consecutiveQuickRestarts = 0;
+          }
+          // Emit preserved accumulated transcript so UI stays completely synced
+          if (_accumulatedTranscript.isNotEmpty) {
+            _onResultCallback?.call(_accumulatedTranscript, true);
+          }
+          // Seamless continuous restart so recording continues indefinitely until user clicks Stop
+          _scheduleRestart();
         } else {
-          _isListening = false;
           final total = _accumulatedTranscript.trim();
           _onEndCallback?.call(total);
         }
       });
 
-      rec.start();
       _recognition = rec;
+      rec.start();
       _isListening = true;
     } catch (e) {
       debugPrint('SpeechRecognition create/start exception: $e');
-      _onErrorCallback?.call(e.toString());
+      _isListening = false;
+      if (!_explicitlyStopped) {
+        _consecutiveQuickRestarts++;
+        _scheduleRestart(delayMs: 700);
+      } else {
+        _onErrorCallback?.call(e.toString());
+      }
     }
   }
 
-  void _stopCurrent() {
+  void _stopCurrentInternal() {
+    _sessionId++;
     _restartTimer?.cancel();
     _restartTimer = null;
     if (_recognition != null) {
       try {
         _recognition!.stop();
       } catch (_) {}
+      _recognition = null;
     }
     _isListening = false;
   }
@@ -183,20 +275,13 @@ class SpeechPlatformWeb implements SpeechPlatform {
   @override
   String stopListening() {
     _explicitlyStopped = true;
-    _isListening = false;
+    _watchdogTimer?.cancel();
+    _watchdogTimer = null;
     _restartTimer?.cancel();
     _restartTimer = null;
 
-    try {
-      _recognition?.stop();
-    } catch (_) {}
-
-    if (_sessionTranscript.trim().isNotEmpty) {
-      _accumulatedTranscript = _accumulatedTranscript.isNotEmpty
-          ? '$_accumulatedTranscript $_sessionTranscript'.trim()
-          : _sessionTranscript.trim();
-      _sessionTranscript = '';
-    }
+    _commitSessionTranscript();
+    _stopCurrentInternal();
 
     final result = _accumulatedTranscript.trim();
     _onEndCallback?.call(result);

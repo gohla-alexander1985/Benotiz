@@ -21,36 +21,49 @@ class SpeechService {
   bool get isListening => _isListening;
   String get currentTranscript => _currentTranscript;
 
-  /// Starts listening for speech in German and streams words in real-time
+  /// Starts listening for speech in German and streams words in real-time.
+  /// If [existingPrefix] is provided, newly recognized speech is seamlessly appended to it.
   Future<bool> startListening({
     required ValueChanged<String> onLiveTranscript,
     required ValueChanged<String> onFinalTranscript,
+    ValueChanged<String>? onError,
+    String existingPrefix = '',
   }) async {
     _isListening = true;
-    _currentTranscript = '';
+    final cleanPrefix = existingPrefix.trim();
+    _currentTranscript = cleanPrefix;
     _liveCallback = onLiveTranscript;
     _finalCallback = onFinalTranscript;
 
+    String combineWithPrefix(String spoken) {
+      final cleanSpoken = spoken.trim();
+      if (cleanPrefix.isEmpty) return cleanSpoken;
+      if (cleanSpoken.isEmpty) return cleanPrefix;
+      return '$cleanPrefix $cleanSpoken';
+    }
+
     final started = _platform.startListening(
       onResult: (text, isFinal) {
-        _currentTranscript = text;
-        _liveCallback?.call(text);
+        final combined = combineWithPrefix(text);
+        _currentTranscript = combined;
+        _liveCallback?.call(combined);
         if (isFinal) {
-          _finalCallback?.call(text);
+          _finalCallback?.call(combined);
         }
       },
       onError: (err) {
         debugPrint('SpeechService error: $err');
+        onError?.call(err);
       },
       onEnd: (finalTranscript) {
         _isListening = false;
-        _finalCallback?.call(finalTranscript);
+        final combined = combineWithPrefix(finalTranscript);
+        _currentTranscript = combined;
+        _finalCallback?.call(combined);
       },
     );
 
     if (!started) {
-      // Platform does not have native browser Web Speech API (e.g. desktop/unit test)
-      // Provide active transcription state
       debugPrint('SpeechService: Native Web Speech not active on this platform, recording audio directly.');
     }
 

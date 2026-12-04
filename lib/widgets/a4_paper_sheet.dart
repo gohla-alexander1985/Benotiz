@@ -4,6 +4,7 @@ class A4PaperSheet extends StatelessWidget {
   final String paperType; // 'blank', 'grid', 'lined', 'dots', 'cornell', 'meeting', 'planner', 'custom'
   final String? backgroundImageBase64;
   final bool? isDarkMode;
+  final int pageCount;
   final Widget child;
 
   const A4PaperSheet({
@@ -11,6 +12,7 @@ class A4PaperSheet extends StatelessWidget {
     required this.paperType,
     this.backgroundImageBase64,
     this.isDarkMode,
+    this.pageCount = 1,
     required this.child,
   });
 
@@ -25,7 +27,9 @@ class A4PaperSheet extends StatelessWidget {
         final availableWidth = constraints.maxWidth.isFinite ? constraints.maxWidth : screenWidth;
         // Dynamisch an den Bildschirm anpassen (auf Smartphones volle Breite minus Rand, auf Tablet/Desktop bis 820px)
         final sheetWidth = availableWidth > 844 ? 820.0 : (availableWidth - 16.0).clamp(260.0, 820.0);
-        final minSheetHeight = sheetWidth * 1.4142; // DIN A4 Seitenverhältnis 1 : √2 (1.4142)
+        final singlePageHeight = sheetWidth * 1.4142; // DIN A4 Seitenverhältnis 1 : √2 (1.4142)
+        final effectivePages = pageCount.clamp(1, 30);
+        final minSheetHeight = singlePageHeight * effectivePages;
 
         return Center(
           child: ConstrainedBox(
@@ -53,6 +57,7 @@ class A4PaperSheet extends StatelessWidget {
                   paperType: paperType,
                   backgroundImageBase64: backgroundImageBase64,
                   isDark: isDark,
+                  singlePageHeight: singlePageHeight,
                 ),
                 child: Padding(
                   padding: EdgeInsets.only(
@@ -76,17 +81,17 @@ class A4PaperPainter extends CustomPainter {
   final String paperType;
   final String? backgroundImageBase64;
   final bool isDark;
+  final double? singlePageHeight;
 
   A4PaperPainter({
     required this.paperType,
     this.backgroundImageBase64,
     this.isDark = false,
+    this.singlePageHeight,
   });
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (paperType == 'blank') return;
-
     if (paperType == 'grid' || paperType == 'planner') {
       _paintGrid(canvas, size);
     } else if (paperType == 'lined') {
@@ -97,6 +102,47 @@ class A4PaperPainter extends CustomPainter {
       _paintCornell(canvas, size);
     } else if (paperType == 'meeting') {
       _paintMeeting(canvas, size);
+    }
+
+    // Paint subtle DIN A4 page break dividers when content spans multiple pages
+    if (singlePageHeight != null && singlePageHeight! > 200 && size.height > singlePageHeight! + 40) {
+      _paintPageBreakDividers(canvas, size, singlePageHeight!);
+    }
+  }
+
+  void _paintPageBreakDividers(Canvas canvas, Size size, double pageH) {
+    final dividerPaint = Paint()
+      ..color = isDark ? const Color(0xFF475569) : const Color(0xFF94A3B8)
+      ..strokeWidth = 1.2;
+
+    int pageNum = 2;
+    for (double y = pageH; y < size.height - 20; y += pageH) {
+      // Dashed horizontal page break line
+      const dashWidth = 10.0;
+      const dashSpace = 6.0;
+      double x = 16;
+      while (x < size.width - 16) {
+        final endX = (x + dashWidth).clamp(0.0, size.width - 16);
+        canvas.drawLine(Offset(x, y), Offset(endX, y), dividerPaint);
+        x += dashWidth + dashSpace;
+      }
+
+      // Page label badge
+      final tp = TextPainter(
+        text: TextSpan(
+          text: ' Seite $pageNum ',
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.bold,
+            color: isDark ? const Color(0xFF90CAF9) : const Color(0xFF1565C0),
+            backgroundColor: isDark ? const Color(0xFF1E293B) : Colors.white,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      );
+      tp.layout();
+      tp.paint(canvas, Offset(size.width - tp.width - 20, y - tp.height / 2));
+      pageNum++;
     }
   }
 
@@ -193,5 +239,91 @@ class A4PaperPainter extends CustomPainter {
   bool shouldRepaint(covariant A4PaperPainter oldDelegate) =>
       oldDelegate.paperType != paperType ||
       oldDelegate.backgroundImageBase64 != backgroundImageBase64 ||
-      oldDelegate.isDark != isDark;
+      oldDelegate.isDark != isDark ||
+      oldDelegate.singlePageHeight != singlePageHeight;
+}
+
+/// Renders multiple stacked DIN A4 sheets with clear desk gaps, page templates,
+/// and page number badges (Seite 1 / N ... Seite N / N) for the StylusCanvasScreen.
+class MultiPageA4CanvasPainter extends CustomPainter {
+  final String paperType;
+  final bool isDark;
+  final int pageCount;
+  final double pageHeight;
+  final double pageGap;
+
+  MultiPageA4CanvasPainter({
+    required this.paperType,
+    required this.isDark,
+    required this.pageCount,
+    this.pageHeight = 1220.0,
+    this.pageGap = 28.0,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final pitch = pageHeight + pageGap;
+    final deskPaint = Paint()
+      ..color = isDark ? const Color(0xFF0F172A) : const Color(0xFFE8EEF5);
+    final paperPaint = Paint()
+      ..color = isDark ? const Color(0xFF1E293B) : Colors.white;
+    final borderPaint = Paint()
+      ..color = isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.0;
+
+    // Fill desk background so gaps between pages look like separate DIN A4 sheets
+    canvas.drawRect(Rect.fromLTWH(0, 0, size.width, size.height), deskPaint);
+
+    final singlePainter = A4PaperPainter(paperType: paperType, isDark: isDark);
+
+    for (int i = 0; i < pageCount; i++) {
+      final top = i * pitch;
+      final pageRect = Rect.fromLTWH(0, top, size.width, pageHeight);
+      final rrect = RRect.fromRectAndRadius(pageRect, const Radius.circular(8));
+
+      // Subtle sheet elevation shadow
+      canvas.drawShadow(
+        Path()..addRRect(rrect),
+        Colors.black.withAlpha(isDark ? 90 : 35),
+        8.0,
+        false,
+      );
+
+      // Paper sheet surface & border
+      canvas.drawRRect(rrect, paperPaint);
+
+      // Clip & paint the template lines/grid/dots/Cornell on each individual page
+      canvas.save();
+      canvas.clipRRect(rrect);
+      canvas.translate(0, top);
+      singlePainter.paint(canvas, Size(size.width, pageHeight));
+
+      // Page number footer badge (e.g. "Seite 2 / 16")
+      final tp = TextPainter(
+        text: TextSpan(
+          text: 'Seite ${i + 1} / $pageCount',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w600,
+            color: isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      );
+      tp.layout();
+      tp.paint(canvas, Offset(size.width - tp.width - 28, pageHeight - tp.height - 16));
+      canvas.restore();
+
+      canvas.drawRRect(rrect, borderPaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant MultiPageA4CanvasPainter oldDelegate) =>
+      oldDelegate.paperType != paperType ||
+      oldDelegate.isDark != isDark ||
+      oldDelegate.pageCount != pageCount ||
+      oldDelegate.pageHeight != pageHeight ||
+      oldDelegate.pageGap != pageGap;
 }
